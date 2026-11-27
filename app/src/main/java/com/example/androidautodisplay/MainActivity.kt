@@ -710,10 +710,29 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        LogFileHelper.appendEvent(
+            this,
+            "MainActivity",
+            "onWindowFocusChanged hasFocus=$hasFocus projectionVisible=${projectionContainer.visibility == View.VISIBLE} aasdkRunning=$aasdkRunning"
+        )
         if (hasFocus) {
             reclaimSystemUi()
             if (projectionContainer.visibility == View.VISIBLE) {
                 updateVideoSurfaceLayout()
+
+                // External overlays on aftermarket head units (reverse camera, call UI)
+                // can return focus without Android Auto resuming video frames. Reassert
+                // video focus after the overlay has had a moment to leave the screen.
+                systemUiHandler.postDelayed({
+                    if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
+                        val requested = AasdkNative.nativeReassertVideoFocus()
+                        LogFileHelper.appendEvent(
+                            this,
+                            "MainActivity",
+                            "videoFocusRecovery requested=$requested"
+                        )
+                    }
+                }, 350L)
             }
         }
     }
