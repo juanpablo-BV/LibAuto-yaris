@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">LibAuto</string>
+    <string name="app_name">LibAuto Yaris</string>
     <string name="status_idle">Waiting for connection...</string>
     <string name="status_usb">USB device detected</string>
     <string name="status_wifi">Wi-Fi ready</string>
