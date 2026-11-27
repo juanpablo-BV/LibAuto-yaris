@@ -1450,6 +1450,16 @@ public:
         }
     }
 
+    bool reassertVideoFocus() {
+        if (channel_failed_ || channel_.expired()) {
+            native_log::Log(LOG_TAG, "W", "AA video focus recovery skipped: video channel unavailable");
+            return false;
+        }
+        native_log::Log(LOG_TAG, "I", "AA video focus recovery: reasserting FOCUSED");
+        sendVideoFocusIndication();
+        return true;
+    }
+
     void onChannelError(const error::Error& e) override {
         if (channel_failed_) {
             return;
@@ -2806,6 +2816,30 @@ Java_com_example_androidautodisplay_AasdkNative_nativeReportProjectionStats(
     const char* chars = env->GetStringUTFChars(message, nullptr);
     native_log::Logf(LOG_TAG, "I", "ProjectionSink %s", chars ? chars : "");
     env->ReleaseStringUTFChars(message, chars);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_androidautodisplay_AasdkNative_nativeReassertVideoFocus(JNIEnv*, jobject) {
+    std::shared_ptr<AaSession> session;
+    {
+        std::lock_guard<std::mutex> lock(g_session_mutex);
+        session = g_session;
+    }
+    if (session == nullptr || session->video_handler == nullptr) {
+        native_log::Log(LOG_TAG, "W", "AA video focus recovery skipped: no active video handler");
+        return JNI_FALSE;
+    }
+
+    auto handler = std::dynamic_pointer_cast<AndroidVideoHandler>(session->video_handler);
+    if (handler == nullptr) {
+        native_log::Log(LOG_TAG, "W", "AA video focus recovery skipped: handler type mismatch");
+        return JNI_FALSE;
+    }
+
+    boost::asio::post(session->strand, [handler]() {
+        handler->reassertVideoFocus();
+    });
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
