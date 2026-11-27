@@ -98,6 +98,35 @@ object AaProjectionSink : SurfaceHolder.Callback {
         }
     }
 
+    fun recoverVideoRenderer(): Boolean {
+        synchronized(lock) {
+            val activeSurface = surface
+            if (activeSurface == null || !activeSurface.isValid) {
+                AasdkNative.nativeReportProjectionStats(
+                    "video renderer recovery skipped: surface unavailable"
+                )
+                return false
+            }
+            if (configuredVideoWidth <= 0 || configuredVideoHeight <= 0) {
+                AasdkNative.nativeReportProjectionStats(
+                    "video renderer recovery skipped: video not configured"
+                )
+                return false
+            }
+
+            AasdkNative.nativeReportProjectionStats(
+                "video renderer recovery: recreating codec on existing surface"
+            )
+            stopVideoLocked()
+            ensureVideoCodecLocked()
+            val recovered = videoCodec != null
+            AasdkNative.nativeReportProjectionStats(
+                "video renderer recovery completed=$recovered"
+            )
+            return recovered
+        }
+    }
+
     @JvmStatic
     fun nativeConfigureVideo(width: Int, height: Int) {
         synchronized(lock) {
