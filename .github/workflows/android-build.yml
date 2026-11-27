@@ -27,8 +27,21 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
+      - name: Install Android NDK
+        run: yes | sdkmanager "ndk;25.1.8937393"
+
+      - name: Prepare vcpkg
+        run: |
+          mkdir -p third_party
+          git clone https://github.com/microsoft/vcpkg.git third_party/vcpkg
+          cd third_party/vcpkg
+          git checkout 64e1fbee7d9f40eab5d112aaff648c4dcffe9e47
+          ./bootstrap-vcpkg.sh
+          cd ../..
+          mkdir -p third_party/vcpkg-bincache
+
       - name: Build compatibility debug APK
-        run: ./gradlew assembleCompatibilityDebug
+        run: ./gradlew assembleCompatibilityDebug --stacktrace
 
       - name: Collect APK
         run: |
