@@ -113,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var testAudioButton: Button
     private var aasdkRunning = false
     private var projectionStarting = false
+    private var projectionWindowFocusLost = false
     private var statusReceiverRegistered = false
     private var pendingProjectionCloseReason: String? = null
     private var lastLoggedProjectionUsbState: String? = null
@@ -710,30 +711,46 @@ class MainActivity : AppCompatActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        val projectionVisible = projectionContainer.visibility == View.VISIBLE
         LogFileHelper.appendEvent(
             this,
             "MainActivity",
-            "onWindowFocusChanged hasFocus=$hasFocus projectionVisible=${projectionContainer.visibility == View.VISIBLE} aasdkRunning=$aasdkRunning"
+            "onWindowFocusChanged hasFocus=$hasFocus projectionVisible=$projectionVisible aasdkRunning=$aasdkRunning"
         )
-        if (hasFocus) {
-            reclaimSystemUi()
-            if (projectionContainer.visibility == View.VISIBLE) {
-                updateVideoSurfaceLayout()
 
-                // External overlays on aftermarket head units (reverse camera, call UI)
-                // can return focus without Android Auto resuming video frames. Reassert
-                // video focus after the overlay has had a moment to leave the screen.
-                systemUiHandler.postDelayed({
-                    if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
-                        val requested = AasdkNative.nativeReassertVideoFocus()
-                        LogFileHelper.appendEvent(
-                            this,
-                            "MainActivity",
-                            "videoFocusRecovery requested=$requested"
-                        )
-                    }
-                }, 350L)
+        if (!hasFocus) {
+            if (projectionVisible && aasdkRunning) {
+                projectionWindowFocusLost = true
             }
+            return
+        }
+
+        reclaimSystemUi()
+        if (!projectionVisible) {
+            projectionWindowFocusLost = false
+            return
+        }
+
+        updateVideoSurfaceLayout()
+
+        if (projectionWindowFocusLost && aasdkRunning) {
+            projectionWindowFocusLost = false
+
+            // K2401-class head units may preserve the Android Surface object across
+            // reverse-camera/call overlays while the hardware compositor path behind
+            // MediaCodec becomes stale. Rebuild only the video renderer; keep the
+            // Android Auto transport/session and audio alive.
+            systemUiHandler.postDelayed({
+                if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
+                    val rendererRecovered = AaProjectionSink.recoverVideoRenderer()
+                    val focusRequested = AasdkNative.nativeReassertVideoFocus()
+                    LogFileHelper.appendEvent(
+                        this,
+                        "MainActivity",
+                        "videoOverlayRecovery renderer=$rendererRecovered focus=$focusRequested"
+                    )
+                }
+            }, 500L)
         }
     }
 
