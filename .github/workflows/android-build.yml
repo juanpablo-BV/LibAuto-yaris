@@ -44,14 +44,37 @@ jobs:
           mkdir -p third_party/vcpkg-bincache
 
       - name: Build compatibility debug APK
-        run: ./gradlew assembleCompatibilityDebug --stacktrace
+        id: build_apk
+        shell: bash
+        run: |
+          set +e
+          ./gradlew assembleCompatibilityDebug --stacktrace 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LibAuto-Yaris-build-log
+          path: build.log
+          if-no-files-found: error
+
+      - name: Fail if Gradle failed
+        if: steps.build_apk.outputs.exit_code != '0'
+        run: |
+          echo "Gradle build failed. See LibAuto-Yaris-build-log artifact."
+          exit 1
 
       - name: Collect APK
+        if: steps.build_apk.outputs.exit_code == '0'
         run: |
           mkdir -p artifacts
           find app/build/outputs/apk -type f -name "*.apk" -print -exec cp {} artifacts/LibAuto-Yaris-video-recovery.apk \;
 
       - name: Upload APK
+        if: steps.build_apk.outputs.exit_code == '0'
         uses: actions/upload-artifact@v4
         with:
           name: LibAuto-Yaris-video-recovery
