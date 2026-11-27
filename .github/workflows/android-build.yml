@@ -1,0 +1,43 @@
+name: Build LibAuto Yaris test APK
+
+on:
+  push:
+    branches:
+      - fix/video-recovery
+      - yaris-v1
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Build compatibility debug APK
+        run: ./gradlew assembleCompatibilityDebug
+
+      - name: Collect APK
+        run: |
+          mkdir -p artifacts
+          find app/build/outputs/apk -type f -name "*.apk" -print -exec cp {} artifacts/LibAuto-Yaris-video-recovery.apk \;
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LibAuto-Yaris-video-recovery
+          path: artifacts/LibAuto-Yaris-video-recovery.apk
+          if-no-files-found: error
