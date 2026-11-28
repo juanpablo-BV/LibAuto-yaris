@@ -98,6 +98,16 @@ object AaProjectionSink : SurfaceHolder.Callback {
         }
     }
 
+    fun prepareForSurfaceReplacement() {
+        synchronized(lock) {
+            AasdkNative.nativeReportProjectionStats(
+                "video surface recovery: releasing codec before SurfaceView replacement"
+            )
+            stopVideoLocked()
+            surface = null
+        }
+    }
+
     fun recoverVideoRenderer(): Boolean {
         synchronized(lock) {
             val activeSurface = surface
