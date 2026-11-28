@@ -736,19 +736,12 @@ class MainActivity : AppCompatActivity() {
         if (projectionWindowFocusLost && aasdkRunning) {
             projectionWindowFocusLost = false
 
-            // K2401-class head units may preserve the Android Surface object across
-            // reverse-camera/call overlays while the hardware compositor path behind
-            // MediaCodec becomes stale. Rebuild only the video renderer; keep the
-            // Android Auto transport/session and audio alive.
+            // K2401-class head units can leave the SurfaceView/compositor path stale
+            // after MCU overlays such as the reverse camera. Replace the entire
+            // SurfaceView while preserving the AA transport/session and audio.
             systemUiHandler.postDelayed({
                 if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
-                    val rendererRecovered = AaProjectionSink.recoverVideoRenderer()
-                    val focusRequested = AasdkNative.nativeReassertVideoFocus()
-                    LogFileHelper.appendEvent(
-                        this,
-                        "MainActivity",
-                        "videoOverlayRecovery renderer=$rendererRecovered focus=$focusRequested"
-                    )
+                    recreateProjectionSurface()
                 }
             }, 500L)
         }
@@ -1771,6 +1764,56 @@ class MainActivity : AppCompatActivity() {
             sendAaTouch(event)
             true
         }
+    }
+
+    private fun recreateProjectionSurface() {
+        LogFileHelper.appendEvent(this, "MainActivity", "videoSurfaceRecovery begin")
+        clearPendingTouchMove()
+        touchActive = false
+        touchPointerSlots.clear()
+        resetTouchMovement()
+
+        videoSink.stop()
+        AaProjectionSink.prepareForSurfaceReplacement()
+
+        val oldSurface = videoSurface
+        val oldIndex = videoViewport.indexOfChild(oldSurface).coerceAtLeast(0)
+        val oldLayoutParams = oldSurface.layoutParams
+
+        videoViewport.removeView(oldSurface)
+
+        val replacement = SurfaceView(this).apply {
+            id = R.id.video_surface
+            layoutParams = oldLayoutParams
+        }
+        videoViewport.addView(replacement, oldIndex)
+        videoSurface = replacement
+        videoSink = VideoSink(videoSurface)
+        AaProjectionSink.bindSurfaceView(videoSurface)
+        configureProjectionTouch()
+
+        videoSurface.post {
+            updateVideoSurfaceLayout()
+            val focusRequested = AasdkNative.nativeReassertVideoFocus()
+            LogFileHelper.appendEvent(
+                this,
+                "MainActivity",
+                "videoSurfaceRecovery rebound valid=${videoSurface.holder.surface?.isValid == true} focus=$focusRequested"
+            )
+        }
+
+        // Some K2401 builds need one extra focus assertion after SurfaceFlinger
+        // has attached the replacement SurfaceView.
+        systemUiHandler.postDelayed({
+            if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
+                val focusRequested = AasdkNative.nativeReassertVideoFocus()
+                LogFileHelper.appendEvent(
+                    this,
+                    "MainActivity",
+                    "videoSurfaceRecovery delayedFocus=$focusRequested"
+                )
+            }
+        }, 700L)
     }
 
     private fun sendAaTouch(event: MotionEvent) {
