@@ -434,6 +434,11 @@ class MainActivity : AppCompatActivity() {
         projectionNativeAspectCheckbox = findViewById(R.id.projection_native_aspect_checkbox)
         autoConnectCheckbox = findViewById(R.id.autoconnect_checkbox)
         mediaKeySettingsButton = findViewById(R.id.media_key_settings_button)
+        findViewById<Button>(R.id.quick_export_logcat_button).setOnClickListener {
+            startService(Intent(this, ProjectionService::class.java).apply {
+                action = Constants.ACTION_USB_EXPORT_LOGCAT
+            })
+        }
         mediaKeyMappingSummary = findViewById(R.id.media_key_mapping_summary)
         mediaKeySettingsOverlay = findViewById(R.id.media_key_settings_overlay)
         mediaKeySettingsList = findViewById(R.id.media_key_settings_list)
