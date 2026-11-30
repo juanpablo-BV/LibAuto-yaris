@@ -98,6 +98,7 @@
     <string name="media_keys_hint">Learn head-unit buttons and map them to Android Auto controls.</string>
     <string name="media_keys_configure">Configure media keys</string>
     <string name="open_settings">Open settings</string>
+    <string name="export_logs_logcat">Export logs + logcat</string>
     <string name="media_keys_summary_none">No custom media keys mapped</string>
     <string name="media_keys_summary_count">%1$d custom media keys mapped</string>
     <string name="media_key_settings_title">Media key mapping</string>
