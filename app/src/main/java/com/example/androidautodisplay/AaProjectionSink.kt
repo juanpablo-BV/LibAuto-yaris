@@ -52,6 +52,8 @@ object AaProjectionSink : SurfaceHolder.Callback {
     private var lastVideoConfig: ByteArray? = null
     @Volatile
     private var videoWorkerRunning = false
+    @Volatile
+    private var videoWorkerGeneration = 0L
     private val audioRenderers = arrayOf(
         AudioRenderer(AUDIO_STREAM_MEDIA, "media"),
         AudioRenderer(AUDIO_STREAM_SPEECH, "speech"),
@@ -247,7 +249,12 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoMaxInputWaitMs = 0
             lastVideoConfig = null
         }
+
+        val generation = videoWorkerGeneration + 1L
+        videoWorkerGeneration = generation
         videoWorkerRunning = true
+        AasdkNative.nativeReportProjectionStats("video workers starting generation=$generation")
+
         videoWorker = thread(name = "aa-video-decode", start = true) {
             try {
                 runCatching {
@@ -255,15 +262,23 @@ object AaProjectionSink : SurfaceHolder.Callback {
                 }.onFailure { ex ->
                     AasdkNative.nativeReportProjectionStats("video priority failed: ${ex.message}")
                 }
-                while (videoWorkerRunning) {
+                while (videoWorkerRunning && generation == videoWorkerGeneration) {
                     val frame = synchronized(videoQueueLock) {
-                        while (videoWorkerRunning && videoQueue.isEmpty()) {
+                        while (
+                            videoWorkerRunning &&
+                            generation == videoWorkerGeneration &&
+                            videoQueue.isEmpty()
+                        ) {
                             videoQueueLock.wait()
                         }
-                        if (!videoWorkerRunning) {
+                        if (!videoWorkerRunning || generation != videoWorkerGeneration) {
                             return@thread
                         }
                         videoQueue.removeFirst()
+                    }
+
+                    if (generation != videoWorkerGeneration) {
+                        return@thread
                     }
                     val codec = videoCodec ?: continue
                     val beforeWaitMs = SystemClock.elapsedRealtime()
@@ -272,9 +287,15 @@ object AaProjectionSink : SurfaceHolder.Callback {
                     if (waitMs > videoMaxInputWaitMs) {
                         videoMaxInputWaitMs = waitMs
                     }
+                    if (generation != videoWorkerGeneration) {
+                        return@thread
+                    }
                     if (inputIndex < 0) {
                         videoInputMisses += 1
                         inputIndex = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+                    }
+                    if (generation != videoWorkerGeneration) {
+                        return@thread
                     }
                     if (inputIndex < 0) {
                         videoInputMisses += 1
@@ -285,12 +306,21 @@ object AaProjectionSink : SurfaceHolder.Callback {
                 }
             } catch (_: InterruptedException) {
             } catch (ex: Throwable) {
-                AasdkNative.nativeReportProjectionStats("video worker stopped: ${ex.javaClass.simpleName}: ${ex.message}")
-                synchronized(lock) {
-                    stopVideoLocked()
+                if (generation == videoWorkerGeneration) {
+                    AasdkNative.nativeReportProjectionStats(
+                        "video worker stopped generation=$generation: ${ex.javaClass.simpleName}: ${ex.message}"
+                    )
+                    synchronized(lock) {
+                        if (generation == videoWorkerGeneration) {
+                            stopVideoLocked()
+                        }
+                    }
                 }
+            } finally {
+                AasdkNative.nativeReportProjectionStats("video decode worker exited generation=$generation")
             }
         }
+
         videoOutputWorker = thread(name = "aa-video-output", start = true) {
             runCatching {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
@@ -298,13 +328,13 @@ object AaProjectionSink : SurfaceHolder.Callback {
                 AasdkNative.nativeReportProjectionStats("video output priority failed: ${ex.message}")
             }
             val info = MediaCodec.BufferInfo()
-            while (videoWorkerRunning) {
-                val codec = videoCodec
-                if (codec == null) {
-                    SystemClock.sleep(5)
-                    continue
-                }
-                try {
+            try {
+                while (videoWorkerRunning && generation == videoWorkerGeneration) {
+                    val codec = videoCodec
+                    if (codec == null) {
+                        SystemClock.sleep(5)
+                        continue
+                    }
                     when (val outputIndex = codec.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)) {
                         MediaCodec.INFO_TRY_AGAIN_LATER -> continue
                         MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -312,26 +342,35 @@ object AaProjectionSink : SurfaceHolder.Callback {
                             continue
                         }
                         in 0..Int.MAX_VALUE -> {
+                            if (generation != videoWorkerGeneration) {
+                                return@thread
+                            }
                             codec.releaseOutputBuffer(outputIndex, true)
                             videoRenderedFrames += 1
                         }
                     }
-                } catch (_: InterruptedException) {
-                    return@thread
-                } catch (ex: Throwable) {
-                    if (videoWorkerRunning) {
-                        AasdkNative.nativeReportProjectionStats(
-                            "video output stopped: ${ex.javaClass.simpleName}: ${ex.message}"
-                        )
-                    }
-                    return@thread
                 }
+            } catch (_: InterruptedException) {
+            } catch (ex: Throwable) {
+                if (generation == videoWorkerGeneration && videoWorkerRunning) {
+                    AasdkNative.nativeReportProjectionStats(
+                        "video output stopped generation=$generation: ${ex.javaClass.simpleName}: ${ex.message}"
+                    )
+                }
+            } finally {
+                AasdkNative.nativeReportProjectionStats("video output worker exited generation=$generation")
             }
         }
     }
 
     private fun stopVideoWorkerLocked() {
+        val oldDecodeWorker = videoWorker
+        val oldOutputWorker = videoOutputWorker
+        val invalidatedGeneration = videoWorkerGeneration
+
         videoWorkerRunning = false
+        videoWorkerGeneration = invalidatedGeneration + 1L
+
         synchronized(videoQueueLock) {
             videoQueue.clear()
             videoNeedsKeyFrame = true
@@ -345,14 +384,22 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoMaxInputWaitMs = 0
             videoQueueLock.notifyAll()
         }
-        videoWorker?.interrupt()
-        videoOutputWorker?.interrupt()
-        if (videoWorker !== Thread.currentThread()) {
-            runCatching { videoWorker?.join(250) }
+
+        oldDecodeWorker?.interrupt()
+        oldOutputWorker?.interrupt()
+
+        if (oldDecodeWorker !== Thread.currentThread()) {
+            runCatching { oldDecodeWorker?.join(750) }
         }
-        if (videoOutputWorker !== Thread.currentThread()) {
-            runCatching { videoOutputWorker?.join(250) }
+        if (oldOutputWorker !== Thread.currentThread()) {
+            runCatching { oldOutputWorker?.join(750) }
         }
+
+        AasdkNative.nativeReportProjectionStats(
+            "video workers stopped generation=$invalidatedGeneration " +
+                "decodeAlive=${oldDecodeWorker?.isAlive == true} outputAlive=${oldOutputWorker?.isAlive == true}"
+        )
+
         videoWorker = null
         videoOutputWorker = null
     }
