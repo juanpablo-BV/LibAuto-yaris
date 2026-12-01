@@ -1,2 +1,3 @@
 rootProject.name = "LibAuto"
 include(":app")
+include(":diagnostics")
