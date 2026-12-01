@@ -30,6 +30,24 @@ void boostCurrentThreadPriority(const char* label) {
 }
 }
 
+std::atomic<bool> AndroidUsbTransport::projectionFocused_{true};
+
+void AndroidUsbTransport::setProjectionFocused(bool focused) {
+    const bool previous = projectionFocused_.exchange(focused);
+    if (previous != focused) {
+        native_log::Logf(
+            kLogTag,
+            "I",
+            "AA USB watchdog projection focus=%s",
+            focused ? "FOCUSED" : "UNFOCUSED"
+        );
+    }
+}
+
+bool AndroidUsbTransport::isProjectionFocused() {
+    return projectionFocused_.load();
+}
+
 AndroidUsbTransport::AndroidUsbTransport(boost::asio::io_service& ioService)
     : f1x::aasdk::transport::Transport(ioService) {
     native_log::Log(kLogTag, "I", "AndroidUsbTransport created");
@@ -135,16 +153,28 @@ void AndroidUsbTransport::readLoop() {
                 const auto idleMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                     now - firstTimeoutAt).count();
                 if (idleMs >= kIdleDisconnectMs) {
-                    native_log::Logf(kLogTag, "W",
-                                     "AA USB idle for %lldms; ending stalled AA transport",
-                                     static_cast<long long>(idleMs));
-                    usb_.NotifyTransportStalled();
-                    boost::asio::post(receiveStrand_, [this, self = shared_from_this(), result]() {
-                        rejectReceivePromises(f1x::aasdk::error::Error(
-                            f1x::aasdk::error::ErrorCode::USB_TRANSFER,
-                            static_cast<uint32_t>(result)));
-                    });
-                    return;
+                    if (!isProjectionFocused()) {
+                        native_log::Logf(
+                            kLogTag,
+                            "I",
+                            "AA USB idle for %lldms while projection UNFOCUSED; watchdog suspended",
+                            static_cast<long long>(idleMs)
+                        );
+                        firstTimeoutAt = now;
+                        timeoutCount = 0;
+                        readTimeoutCount_.store(0);
+                    } else {
+                        native_log::Logf(kLogTag, "W",
+                                         "AA USB idle for %lldms while projection FOCUSED; ending stalled AA transport",
+                                         static_cast<long long>(idleMs));
+                        usb_.NotifyTransportStalled();
+                        boost::asio::post(receiveStrand_, [this, self = shared_from_this(), result]() {
+                            rejectReceivePromises(f1x::aasdk::error::Error(
+                                f1x::aasdk::error::ErrorCode::USB_TRANSFER,
+                                static_cast<uint32_t>(result)));
+                        });
+                        return;
+                    }
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(backoffMs));
                 backoffMs = std::min(backoffMs * 2, 500);
