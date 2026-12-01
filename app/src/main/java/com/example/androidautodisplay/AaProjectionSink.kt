@@ -43,6 +43,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
     private var videoNeedsKeyFrame = true
     private var videoConfigQueuedForKeyFrame = false
     private var videoRecoveryDrops = 0L
+    private var videoWaitingForKeyframeDrops = 0L
     private var videoPacketLogCount = 0
     private var videoQueuedFrames = 0L
     private var videoInputMisses = 0L
@@ -190,7 +191,20 @@ object AaProjectionSink : SurfaceHolder.Callback {
             }
             if (videoNeedsKeyFrame) {
                 if (!isIdr && !isConfig) {
+                    videoWaitingForKeyframeDrops += 1
+                    if (videoWaitingForKeyframeDrops == 1L || videoWaitingForKeyframeDrops % 60L == 0L) {
+                        AasdkNative.nativeReportProjectionStats(
+                            "video waiting for keyframe dropped=$videoWaitingForKeyframeDrops " +
+                                "cachedConfig=${lastVideoConfig?.size ?: 0}"
+                        )
+                    }
                     return
+                }
+                if (isIdr) {
+                    AasdkNative.nativeReportProjectionStats(
+                        "video recovery IDR received cachedConfig=${lastVideoConfig?.size ?: 0} " +
+                            "configQueued=$videoConfigQueuedForKeyFrame"
+                    )
                 }
                 if (isIdr && !videoConfigQueuedForKeyFrame) {
                     lastVideoConfig?.let { config ->
@@ -260,6 +274,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoNeedsKeyFrame = true
             videoConfigQueuedForKeyFrame = false
             videoRecoveryDrops = 0
+            videoWaitingForKeyframeDrops = 0
             videoPacketLogCount = 0
             videoQueuedFrames = 0
             videoInputMisses = 0
@@ -403,6 +418,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoNeedsKeyFrame = true
             videoConfigQueuedForKeyFrame = false
             videoRecoveryDrops = 0
+            videoWaitingForKeyframeDrops = 0
             if (clearCodecConfig) {
                 lastVideoConfig = null
             }
