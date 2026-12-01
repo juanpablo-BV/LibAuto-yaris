@@ -172,6 +172,12 @@ object AaProjectionSink : SurfaceHolder.Callback {
         }
     }
 
+    fun renderedVideoFrames(): Long {
+        synchronized(videoQueueLock) {
+            return videoRenderedFrames
+        }
+    }
+
     @JvmStatic
     fun nativePushVideo(data: ByteArray, ptsUs: Long) {
         val isIdr = isIdrFrame(data)
