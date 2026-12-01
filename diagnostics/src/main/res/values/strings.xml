@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">BV Headunit Diagnostics</string>
+    <string name="accessibility_description">Registra cambios de ventanas y overlays para diagnóstico de la headunit.</string>
+</resources>
