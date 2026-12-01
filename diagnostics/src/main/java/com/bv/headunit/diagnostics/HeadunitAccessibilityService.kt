@@ -1,0 +1,66 @@
+package com.bv.headunit.diagnostics
+
+import android.accessibilityservice.AccessibilityService
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
+
+class HeadunitAccessibilityService : AccessibilityService() {
+
+    override fun onServiceConnected() {
+        DiagnosticLog.append(this, "ACCESSIBILITY", "service connected")
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event ?: return
+        val pkg = event.packageName?.toString().orEmpty()
+        val cls = event.className?.toString().orEmpty()
+        DiagnosticLog.append(
+            this,
+            "WINDOW",
+            "event=${eventName(event.eventType)} package=$pkg class=$cls windowId=${event.windowId}"
+        )
+
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        ) {
+            dumpWindows()
+        }
+    }
+
+    override fun onInterrupt() {
+        DiagnosticLog.append(this, "ACCESSIBILITY", "service interrupted")
+    }
+
+    private fun dumpWindows() {
+        runCatching {
+            windows.forEachIndexed { index, window ->
+                val root = window.root
+                DiagnosticLog.append(
+                    this,
+                    "WINDOW",
+                    "index=$index type=${windowType(window.type)} layer=${window.layer} " +
+                        "active=${window.isActive} focused=${window.isFocused} " +
+                        "title=${window.title ?: ""} rootPackage=${root?.packageName ?: ""} " +
+                        "rootClass=${root?.className ?: ""}"
+                )
+            }
+        }.onFailure {
+            DiagnosticLog.append(this, "WINDOW", "window enumeration failed: ${it.javaClass.simpleName}: ${it.message}")
+        }
+    }
+
+    private fun eventName(type: Int): String = when (type) {
+        AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> "WINDOW_STATE_CHANGED"
+        AccessibilityEvent.TYPE_WINDOWS_CHANGED -> "WINDOWS_CHANGED"
+        AccessibilityEvent.TYPE_VIEW_FOCUSED -> "VIEW_FOCUSED"
+        else -> type.toString()
+    }
+
+    private fun windowType(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "APPLICATION"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "INPUT_METHOD"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "SYSTEM"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "ACCESSIBILITY_OVERLAY"
+        else -> type.toString()
+    }
+}
