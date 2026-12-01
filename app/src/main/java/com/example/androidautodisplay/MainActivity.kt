@@ -726,6 +726,12 @@ class MainActivity : AppCompatActivity() {
         if (!hasFocus) {
             if (projectionVisible && aasdkRunning) {
                 projectionWindowFocusLost = true
+                val focusReleased = AasdkNative.nativeSetVideoFocus(false)
+                LogFileHelper.appendEvent(
+                    this,
+                    "MainActivity",
+                    "videoOverlayFocus lost nativeUnfocused=$focusReleased"
+                )
             }
             return
         }
@@ -740,15 +746,12 @@ class MainActivity : AppCompatActivity() {
 
         if (projectionWindowFocusLost && aasdkRunning) {
             projectionWindowFocusLost = false
-
-            // K2401-class head units can leave the SurfaceView/compositor path stale
-            // after MCU overlays such as the reverse camera. Replace the entire
-            // SurfaceView while preserving the AA transport/session and audio.
+            // Android Auto video focus owns the stream lifecycle. Tell the phone the
+            // HU was temporarily native while an MCU/system overlay was visible, then
+            // restore projected focus only after the Surface/decoder is ready.
             systemUiHandler.postDelayed({
-                if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
-                    recreateProjectionSurface()
-                }
-            }, 500L)
+                resumeProjectionAfterOverlay(0)
+            }, 250L)
         }
     }
 
@@ -1771,6 +1774,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resumeProjectionAfterOverlay(attempt: Int) {
+        if (projectionContainer.visibility != View.VISIBLE || !aasdkRunning) {
+            return
+        }
+
+        updateVideoSurfaceLayout()
+        val rendererReady = AaProjectionSink.ensureVideoRendererReady()
+        if (rendererReady) {
+            val focusRestored = AasdkNative.nativeSetVideoFocus(true)
+            LogFileHelper.appendEvent(
+                this,
+                "MainActivity",
+                "videoOverlayResume attempt=$attempt rendererReady=true nativeFocused=$focusRestored"
+            )
+            return
+        }
+
+        LogFileHelper.appendEvent(
+            this,
+            "MainActivity",
+            "videoOverlayResume attempt=$attempt rendererReady=false"
+        )
+
+        if (attempt < 4) {
+            systemUiHandler.postDelayed({
+                resumeProjectionAfterOverlay(attempt + 1)
+            }, 250L)
+        } else {
+            LogFileHelper.appendEvent(
+                this,
+                "MainActivity",
+                "videoOverlayResume renderer unavailable; falling back to SurfaceView replacement"
+            )
+            recreateProjectionSurface()
+        }
+    }
+
     private fun recreateProjectionSurface() {
         LogFileHelper.appendEvent(this, "MainActivity", "videoSurfaceRecovery begin")
         clearPendingTouchMove()
@@ -1799,7 +1839,7 @@ class MainActivity : AppCompatActivity() {
 
         videoSurface.post {
             updateVideoSurfaceLayout()
-            val focusRequested = AasdkNative.nativeReassertVideoFocus()
+            val focusRequested = AasdkNative.nativeSetVideoFocus(true)
             LogFileHelper.appendEvent(
                 this,
                 "MainActivity",
@@ -1811,7 +1851,7 @@ class MainActivity : AppCompatActivity() {
         // has attached the replacement SurfaceView.
         systemUiHandler.postDelayed({
             if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
-                val focusRequested = AasdkNative.nativeReassertVideoFocus()
+                val focusRequested = AasdkNative.nativeSetVideoFocus(true)
                 LogFileHelper.appendEvent(
                     this,
                     "MainActivity",
