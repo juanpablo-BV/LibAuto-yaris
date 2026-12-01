@@ -110,7 +110,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeButton(label: String, action: () -> Unit): Button {
         return Button(this).apply {
             text = label
-            textAllCaps = false
+            isAllCaps = false
             textSize = 16f
             setOnClickListener { action() }
         }
