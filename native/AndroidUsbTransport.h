@@ -17,6 +17,9 @@ public:
     ~AndroidUsbTransport() override;
     void stop() override;
 
+    static void setProjectionFocused(bool focused);
+    static bool isProjectionFocused();
+
 private:
     void enqueueReceive(f1x::aasdk::common::DataBuffer buffer) override;
     void enqueueSend(SendQueue::iterator queueElement) override;
@@ -40,6 +43,8 @@ private:
     bool sendPending_ = false;
     SendQueue::iterator pendingSend_;
     f1x::aasdk::common::Data::size_type pendingSendOffset_ = 0;
+
+    static std::atomic<bool> projectionFocused_;
 
     static constexpr int kReadTimeoutMs = 200;
     static constexpr int kWriteTimeoutMs = 250;
