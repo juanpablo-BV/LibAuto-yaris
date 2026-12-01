@@ -1489,6 +1489,26 @@ class UsbIoController(
         refreshStatus()
     }
 
+    fun prepareAaSessionRestart(): Boolean {
+        mainHandler.removeCallbacks(delayedAaStart)
+        stopReadLoop()
+        readEnabled = false
+        writeTimeoutCount = 0
+        aaStartRequested = false
+        aaStarted = false
+        firstReadLogged = false
+        firstWriteLogged = false
+        if (!isReadyForIo()) {
+            logger("AA controlled restart unavailable: USB endpoints not ready")
+            refreshStatus()
+            return false
+        }
+        setState(UsbState.READY_FOR_AA)
+        logger("AA controlled restart prepared; accessory USB remains open")
+        refreshStatus()
+        return true
+    }
+
     fun getAoapIdentitySummary(): List<String> {
         val identity = loadAoapIdentity()
         return listOf(
