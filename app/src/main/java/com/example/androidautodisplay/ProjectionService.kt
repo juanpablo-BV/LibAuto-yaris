@@ -262,6 +262,11 @@ class ProjectionService : Service() {
                     appendUsbLog("AA start blocked: already started")
                 }
             }
+            Constants.ACTION_USB_AA_RESTART -> {
+                ensureForeground("AA session recovering")
+                appendUsbLog("Controlled AA restart requested")
+                restartAaSessionAsync("overlay-video-watchdog")
+            }
             Constants.ACTION_USB_SELECT_AND_START -> {
                 usbMonitoring = true
                 ensureForeground("USB device selected")
@@ -610,6 +615,52 @@ class ProjectionService : Service() {
         } else if (event == Constants.USB_PERMISSION && device != null) {
             val granted = intent.getBooleanExtra(Constants.EXTRA_USB_PERMISSION_GRANTED, false)
             usbController.handlePermissionResult(device, granted)
+        }
+    }
+
+    private fun restartAaSessionAsync(reason: String) {
+        if (!nativeStopInProgress.compareAndSet(false, true)) {
+            appendUsbLog("Controlled AA restart skipped: native stop already running")
+            return
+        }
+        Thread({
+            try {
+                LogFileHelper.appendEvent(
+                    this,
+                    "ProjectionService",
+                    "controlledAaRestart stop begin reason=$reason"
+                )
+                AasdkNative.nativeStopAaSession()
+                LogFileHelper.appendEvent(
+                    this,
+                    "ProjectionService",
+                    "controlledAaRestart stop end reason=$reason"
+                )
+            } finally {
+                nativeStopInProgress.set(false)
+                mainHandler.post {
+                    synchronized(this@ProjectionService) {
+                        aaStarted = false
+                        aaStartInProgress = false
+                    }
+                    CarSensorBridge.stop()
+                    val prepared = usbController.prepareAaSessionRestart()
+                    appendUsbLog("Controlled AA restart transport prepared=$prepared")
+                    LogFileHelper.appendEvent(
+                        this,
+                        "ProjectionService",
+                        "controlledAaRestart transportPrepared=$prepared"
+                    )
+                    if (prepared) {
+                        mainHandler.postDelayed({
+                            startAaSessionIfReady("overlay-recovery")
+                        }, 750L)
+                    }
+                }
+            }
+        }, "libauto-aa-restart").apply {
+            isDaemon = true
+            start()
         }
     }
 
