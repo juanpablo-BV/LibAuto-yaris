@@ -21,6 +21,7 @@ object Constants {
     const val ACTION_USB_SHARE_LOGS = "ro.stf_ftw.libauto.USB_SHARE_LOGS"
     const val ACTION_USB_PROBE = "ro.stf_ftw.libauto.USB_PROBE"
     const val ACTION_USB_AA_START = "ro.stf_ftw.libauto.USB_AA_START"
+    const val ACTION_USB_AA_RESTART = "ro.stf_ftw.libauto.USB_AA_RESTART"
     const val ACTION_USB_SELECT_AND_START = "ro.stf_ftw.libauto.USB_SELECT_AND_START"
     const val ACTION_USB_LOGS = "ro.stf_ftw.libauto.USB_LOGS"
     const val ACTION_USB_EVENT = "ro.stf_ftw.libauto.USB_EVENT"
