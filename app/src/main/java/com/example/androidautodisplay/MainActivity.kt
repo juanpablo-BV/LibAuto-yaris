@@ -114,6 +114,8 @@ class MainActivity : AppCompatActivity() {
     private var aasdkRunning = false
     private var projectionStarting = false
     private var projectionWindowFocusLost = false
+    private var videoOverlayRecoveryToken = 0L
+    private var videoOverlayRestartTriggeredToken = -1L
     private var statusReceiverRegistered = false
     private var pendingProjectionCloseReason: String? = null
     private var lastLoggedProjectionUsbState: String? = null
@@ -726,6 +728,7 @@ class MainActivity : AppCompatActivity() {
         if (!hasFocus) {
             if (projectionVisible && aasdkRunning) {
                 projectionWindowFocusLost = true
+                videoOverlayRecoveryToken += 1L
                 val focusReleased = AasdkNative.nativeSetVideoFocus(false)
                 LogFileHelper.appendEvent(
                     this,
@@ -1782,12 +1785,47 @@ class MainActivity : AppCompatActivity() {
         updateVideoSurfaceLayout()
         val rendererReady = AaProjectionSink.ensureVideoRendererReady()
         if (rendererReady) {
+            val recoveryToken = videoOverlayRecoveryToken
+            val renderedBaseline = AaProjectionSink.renderedVideoFrames()
             val focusRestored = AasdkNative.nativeSetVideoFocus(true)
             LogFileHelper.appendEvent(
                 this,
                 "MainActivity",
-                "videoOverlayResume attempt=$attempt rendererReady=true nativeFocused=$focusRestored"
+                "videoOverlayResume attempt=$attempt rendererReady=true nativeFocused=$focusRestored " +
+                    "token=$recoveryToken renderedBaseline=$renderedBaseline"
             )
+            systemUiHandler.postDelayed({
+                if (videoOverlayRecoveryToken != recoveryToken ||
+                    projectionContainer.visibility != View.VISIBLE ||
+                    !aasdkRunning ||
+                    !window.decorView.hasWindowFocus()
+                ) {
+                    return@postDelayed
+                }
+
+                val renderedNow = AaProjectionSink.renderedVideoFrames()
+                val progressed = renderedNow > renderedBaseline
+                LogFileHelper.appendEvent(
+                    this,
+                    "MainActivity",
+                    "videoOverlayWatchdog token=$recoveryToken baseline=$renderedBaseline " +
+                        "renderedNow=$renderedNow progressed=$progressed"
+                )
+                if (!progressed && videoOverlayRestartTriggeredToken != recoveryToken) {
+                    videoOverlayRestartTriggeredToken = recoveryToken
+                    LogFileHelper.appendEvent(
+                        this,
+                        "MainActivity",
+                        "videoOverlayWatchdog restarting AA session token=$recoveryToken"
+                    )
+                    ContextCompat.startForegroundService(
+                        this,
+                        Intent(this, ProjectionService::class.java).apply {
+                            action = Constants.ACTION_USB_AA_RESTART
+                        }
+                    )
+                }
+            }, 3000L)
             return
         }
 
