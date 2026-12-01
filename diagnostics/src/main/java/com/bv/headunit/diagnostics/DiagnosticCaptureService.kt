@@ -1,0 +1,324 @@
+package com.bv.headunit.diagnostics
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothProfile
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import androidx.core.app.NotificationCompat
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+class DiagnosticCaptureService : Service() {
+
+    companion object {
+        const val ACTION_START = "com.bv.headunit.diagnostics.START"
+        const val ACTION_STOP = "com.bv.headunit.diagnostics.STOP"
+        const val ACTION_SNAPSHOT = "com.bv.headunit.diagnostics.SNAPSHOT"
+        private const val CHANNEL_ID = "bv_diagnostics"
+        private const val NOTIFICATION_ID = 4401
+    }
+
+    private lateinit var audioManager: AudioManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var lastAudioState = ""
+    private var running = false
+
+    private val audioPoll = object : Runnable {
+        override fun run() {
+            if (!running) return
+            logAudioState()
+            handler.postDelayed(this, 1000L)
+        }
+    }
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            intent ?: return
+            when (intent.action) {
+                AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED -> {
+                    val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
+                    val previous = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_PREVIOUS_STATE, -1)
+                    DiagnosticLog.append(
+                        this@DiagnosticCaptureService,
+                        "SCO",
+                        "state=${scoState(state)} previous=${scoState(previous)}"
+                    )
+                }
+                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                    val previous = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
+                    DiagnosticLog.append(
+                        this@DiagnosticCaptureService,
+                        "HFP",
+                        "connection=${profileState(state)} previous=${profileState(previous)}"
+                    )
+                }
+                BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                    val previous = intent.getIntExtra(BluetoothProfile.EXTRA_PREVIOUS_STATE, -1)
+                    DiagnosticLog.append(
+                        this@DiagnosticCaptureService,
+                        "HFP",
+                        "audio=${headsetAudioState(state)} previous=${headsetAudioState(previous)}"
+                    )
+                }
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+                    DiagnosticLog.append(this@DiagnosticCaptureService, "BT", "adapterState=$state")
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        createNotificationChannel()
+        registerDiagnosticReceiver()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action ?: ACTION_START) {
+            ACTION_STOP -> {
+                stopCapture()
+                stopSelf()
+            }
+            ACTION_SNAPSHOT -> {
+                ensureForeground()
+                if (!running) startCapture()
+                captureSystemSnapshot("manual")
+            }
+            else -> {
+                ensureForeground()
+                startCapture()
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        stopCapture()
+        runCatching { unregisterReceiver(receiver) }
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun startCapture() {
+        if (running) return
+        DiagnosticLog.startSession(this)
+        running = true
+        DiagnosticLog.append(
+            this,
+            "SYSTEM",
+            "manufacturer=${Build.MANUFACTURER} model=${Build.MODEL} display=${Build.DISPLAY} " +
+                "sdk=${Build.VERSION.SDK_INT} release=${Build.VERSION.RELEASE}"
+        )
+        logBluetoothState()
+        logAudioState(force = true)
+        handler.post(audioPoll)
+        captureSystemSnapshot("capture-start")
+    }
+
+    private fun stopCapture() {
+        if (!running) return
+        running = false
+        handler.removeCallbacks(audioPoll)
+        logAudioState(force = true)
+        DiagnosticLog.append(this, "SESSION", "capture stopped")
+    }
+
+    private fun ensureForeground() {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("BV Headunit Diagnostics")
+            .setContentText("Registrando ventanas, Bluetooth y rutas de audio")
+            .setContentIntent(pending)
+            .setOngoing(true)
+            .build()
+        startForeground(NOTIFICATION_ID, notification)
+    }
+
+    private fun registerDiagnosticReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_AUDIO_STATE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+        }
+        registerReceiver(receiver, filter)
+    }
+
+    private fun logAudioState(force: Boolean = false) {
+        val outputs = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .joinToString(";") { describeDevice(it) }
+        }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
+        val inputs = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                .joinToString(";") { describeDevice(it) }
+        }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
+
+        val state = buildString {
+            append("mode=${audioMode(audioManager.mode)}")
+            append(" scoOn=${audioManager.isBluetoothScoOn}")
+            append(" speakerOn=${audioManager.isSpeakerphoneOn}")
+            append(" micMute=${audioManager.isMicrophoneMute}")
+            append(" voiceVol=${audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}")
+            append("/${audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)}")
+            append(" musicVol=${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}")
+            append("/${audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)}")
+            append(" outputs=[$outputs] inputs=[$inputs]")
+        }
+        if (force || state != lastAudioState) {
+            lastAudioState = state
+            DiagnosticLog.append(this, "AUDIO", state)
+        }
+    }
+
+    private fun logBluetoothState() {
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+        if (adapter == null) {
+            DiagnosticLog.append(this, "BT", "adapter unavailable")
+            return
+        }
+        val state = runCatching {
+            val headset = adapter.getProfileConnectionState(BluetoothProfile.HEADSET)
+            val a2dp = adapter.getProfileConnectionState(BluetoothProfile.A2DP)
+            val bonded = adapter.bondedDevices.joinToString(";") {
+                "${it.name ?: "?"}(${it.address},bond=${it.bondState})"
+            }
+            "enabled=${adapter.isEnabled} headset=${profileState(headset)} a2dp=${profileState(a2dp)} bonded=[$bonded]"
+        }.getOrElse {
+            "state read failed: ${it.javaClass.simpleName}: ${it.message}"
+        }
+        DiagnosticLog.append(this, "BT", state)
+    }
+
+    private fun captureSystemSnapshot(reason: String) {
+        thread(name = "bv-diagnostics-snapshot") {
+            DiagnosticLog.append(this, "SNAPSHOT", "begin reason=$reason")
+            val commands = listOf(
+                "dumpsys window windows",
+                "dumpsys activity activities",
+                "dumpsys audio",
+                "dumpsys bluetooth_manager",
+                "dumpsys media.audio_flinger",
+                "getprop",
+                "pm list packages -f"
+            )
+            commands.forEach { command ->
+                val output = runShell(command)
+                DiagnosticLog.append(this, "SHELL", "command=$command\n$output")
+            }
+            DiagnosticLog.append(this, "SNAPSHOT", "end reason=$reason")
+        }
+    }
+
+    private fun runShell(command: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { reader ->
+                val sb = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val read = reader.read(buffer)
+                    if (read <= 0) break
+                    if (sb.length < 200_000) {
+                        sb.append(buffer, 0, minOf(read, 200_000 - sb.length))
+                    }
+                }
+                sb.toString()
+            }
+            process.waitFor(4, TimeUnit.SECONDS)
+            "exit=${runCatching { process.exitValue() }.getOrDefault(-1)}\n$output"
+        } catch (t: Throwable) {
+            "ERROR ${t.javaClass.simpleName}: ${t.message}"
+        }
+    }
+
+    private fun describeDevice(device: AudioDeviceInfo): String {
+        return "id=${device.id},type=${audioDeviceType(device.type)},name=${device.productName}"
+    }
+
+    private fun audioDeviceType(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "BUILTIN_EARPIECE"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "BUILTIN_SPEAKER"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "WIRED_HEADSET"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "WIRED_HEADPHONES"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "BLUETOOTH_SCO"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "BLUETOOTH_A2DP"
+        AudioDeviceInfo.TYPE_HDMI -> "HDMI"
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "USB_DEVICE"
+        AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB_ACCESSORY"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "BUILTIN_MIC"
+        AudioDeviceInfo.TYPE_AUX_LINE -> "AUX_LINE"
+        else -> type.toString()
+    }
+
+    private fun audioMode(mode: Int): String = when (mode) {
+        AudioManager.MODE_NORMAL -> "NORMAL"
+        AudioManager.MODE_RINGTONE -> "RINGTONE"
+        AudioManager.MODE_IN_CALL -> "IN_CALL"
+        AudioManager.MODE_IN_COMMUNICATION -> "IN_COMMUNICATION"
+        else -> mode.toString()
+    }
+
+    private fun scoState(state: Int): String = when (state) {
+        AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> "DISCONNECTED"
+        AudioManager.SCO_AUDIO_STATE_CONNECTING -> "CONNECTING"
+        AudioManager.SCO_AUDIO_STATE_CONNECTED -> "CONNECTED"
+        AudioManager.SCO_AUDIO_STATE_ERROR -> "ERROR"
+        else -> state.toString()
+    }
+
+    private fun profileState(state: Int): String = when (state) {
+        BluetoothProfile.STATE_DISCONNECTED -> "DISCONNECTED"
+        BluetoothProfile.STATE_CONNECTING -> "CONNECTING"
+        BluetoothProfile.STATE_CONNECTED -> "CONNECTED"
+        BluetoothProfile.STATE_DISCONNECTING -> "DISCONNECTING"
+        else -> state.toString()
+    }
+
+    private fun headsetAudioState(state: Int): String = when (state) {
+        BluetoothHeadset.STATE_AUDIO_DISCONNECTED -> "DISCONNECTED"
+        BluetoothHeadset.STATE_AUDIO_CONNECTING -> "CONNECTING"
+        BluetoothHeadset.STATE_AUDIO_CONNECTED -> "CONNECTED"
+        else -> state.toString()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "Headunit diagnostics",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+    }
+}
