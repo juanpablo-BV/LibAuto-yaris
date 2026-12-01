@@ -5,10 +5,12 @@ on:
     branches:
       - fix/video-recovery
       - yaris-v1
+      - feature/headunit-diagnostics-v1
   workflow_dispatch:
 
 jobs:
   build:
+    if: github.ref != 'refs/heads/feature/headunit-diagnostics-v1'
     runs-on: ubuntu-latest
 
     steps:
@@ -84,4 +86,69 @@ jobs:
         with:
           name: LibAuto-Yaris-video-recovery
           path: artifacts/LibAuto-Yaris-video-recovery.apk
+          if-no-files-found: error
+
+
+  diagnostics:
+    if: github.ref == 'refs/heads/feature/headunit-diagnostics-v1'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      - name: Install Android SDK packages
+        run: |
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build diagnostics APK
+        id: diagnostics_build
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :diagnostics:assembleDebug --stacktrace 2>&1 | tee diagnostics-build.log
+          status=${PIPESTATUS[0]}
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload diagnostics build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BV-Headunit-Diagnostics-build-log
+          path: diagnostics-build.log
+          if-no-files-found: error
+
+      - name: Fail if Gradle failed
+        if: steps.diagnostics_build.outputs.exit_code != '0'
+        run: exit 1
+
+      - name: Collect diagnostics APK
+        if: steps.diagnostics_build.outputs.exit_code == '0'
+        run: |
+          mkdir -p artifacts
+          APK="$(find diagnostics/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" artifacts/BV-Headunit-Diagnostics-v1.apk
+
+      - name: Upload diagnostics APK
+        if: steps.diagnostics_build.outputs.exit_code == '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: BV-Headunit-Diagnostics-v1
+          path: artifacts/BV-Headunit-Diagnostics-v1.apk
           if-no-files-found: error
