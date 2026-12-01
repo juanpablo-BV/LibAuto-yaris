@@ -1450,14 +1450,26 @@ public:
         }
     }
 
-    bool reassertVideoFocus() {
+    bool setVideoFocus(bool focused) {
         if (channel_failed_ || channel_.expired()) {
-            native_log::Log(LOG_TAG, "W", "AA video focus recovery skipped: video channel unavailable");
+            native_log::Log(LOG_TAG, "W", "AA video focus change skipped: video channel unavailable");
             return false;
         }
-        native_log::Log(LOG_TAG, "I", "AA video focus recovery: reasserting FOCUSED");
-        sendVideoFocusIndication();
+        const auto mode = focused
+            ? proto::enums::VideoFocusMode::FOCUSED
+            : proto::enums::VideoFocusMode::UNFOCUSED;
+        native_log::Logf(
+            LOG_TAG,
+            "I",
+            "AA video focus change mode=%s unrequested=1",
+            focused ? "FOCUSED" : "UNFOCUSED"
+        );
+        sendVideoFocusIndication(mode, true);
         return true;
+    }
+
+    bool reassertVideoFocus() {
+        return setVideoFocus(true);
     }
 
     void onChannelError(const error::Error& e) override {
@@ -1473,12 +1485,21 @@ public:
     }
 
 private:
-    void sendVideoFocusIndication() {
+    void sendVideoFocusIndication(
+        proto::enums::VideoFocusMode::Enum mode = proto::enums::VideoFocusMode::FOCUSED,
+        bool unrequested = false
+    ) {
         if (auto channel = channel_.lock()) {
-            native_log::Log(LOG_TAG, "I", "AA video focus indication sent");
+            native_log::Logf(
+                LOG_TAG,
+                "I",
+                "AA video focus indication sent mode=%d unrequested=%d",
+                static_cast<int>(mode),
+                unrequested ? 1 : 0
+            );
             proto::messages::VideoFocusIndication indication;
-            indication.set_focus_mode(proto::enums::VideoFocusMode::FOCUSED);
-            indication.set_unrequested(false);
+            indication.set_focus_mode(mode);
+            indication.set_unrequested(unrequested);
             auto promise = channel::SendPromise::defer(strand_);
             promise->then(
                 []() {},
@@ -2838,6 +2859,35 @@ Java_com_example_androidautodisplay_AasdkNative_nativeReassertVideoFocus(JNIEnv*
 
     boost::asio::post(session->strand, [handler]() {
         handler->reassertVideoFocus();
+    });
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_example_androidautodisplay_AasdkNative_nativeSetVideoFocus(
+    JNIEnv*,
+    jobject,
+    jboolean focused
+) {
+    std::shared_ptr<AaSession> session;
+    {
+        std::lock_guard<std::mutex> lock(g_session_mutex);
+        session = g_session;
+    }
+    if (session == nullptr || session->video_handler == nullptr) {
+        native_log::Log(LOG_TAG, "W", "AA video focus change skipped: no active video handler");
+        return JNI_FALSE;
+    }
+
+    auto handler = std::dynamic_pointer_cast<AndroidVideoHandler>(session->video_handler);
+    if (handler == nullptr) {
+        native_log::Log(LOG_TAG, "W", "AA video focus change skipped: handler type mismatch");
+        return JNI_FALSE;
+    }
+
+    const bool focus = focused == JNI_TRUE;
+    boost::asio::post(session->strand, [handler, focus]() {
+        handler->setVideoFocus(focus);
     });
     return JNI_TRUE;
 }
