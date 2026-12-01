@@ -24,6 +24,7 @@ object AasdkNative {
     external fun nativeSetMicrophonePermission(granted: Boolean)
     external fun nativeReportProjectionStats(message: String)
     external fun nativeReassertVideoFocus(): Boolean
+    external fun nativeSetVideoFocus(focused: Boolean): Boolean
     external fun nativeOnCarSpeed(speedMetersPerSecond: Float): Boolean
     external fun nativeSendTouch(action: Int, x: Int, y: Int, pointerId: Int): Boolean
     external fun nativeSendButton(scanCode: Int, pressed: Boolean): Boolean
