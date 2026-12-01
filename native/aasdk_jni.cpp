@@ -2579,6 +2579,7 @@ bool startAaSession() {
         return true;
     }
 
+    AndroidUsbTransport::setProjectionFocused(true);
     auto session = std::make_shared<AaSession>();
     session->work_guard = std::make_unique<AaSession::WorkGuard>(session->io.get_executor());
     auto transport = std::make_shared<AndroidUsbTransport>(session->io);
@@ -2886,6 +2887,7 @@ Java_com_example_androidautodisplay_AasdkNative_nativeSetVideoFocus(
     }
 
     const bool focus = focused == JNI_TRUE;
+    AndroidUsbTransport::setProjectionFocused(focus);
     boost::asio::post(session->strand, [handler, focus]() {
         handler->setVideoFocus(focus);
     });
