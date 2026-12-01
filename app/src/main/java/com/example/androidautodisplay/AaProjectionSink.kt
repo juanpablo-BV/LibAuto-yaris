@@ -88,14 +88,14 @@ object AaProjectionSink : SurfaceHolder.Callback {
             surfaceHolder?.removeCallback(this)
             surfaceHolder = null
             surface = null
-            stopVideoLocked()
+            stopVideoLocked(clearCodecConfig = true)
             stopAudioLocked()
         }
     }
 
     fun resetSession() {
         synchronized(lock) {
-            stopVideoLocked()
+            stopVideoLocked(clearCodecConfig = true)
             stopAudioLocked()
         }
     }
@@ -151,7 +151,23 @@ object AaProjectionSink : SurfaceHolder.Callback {
     @JvmStatic
     fun nativeStopVideo() {
         synchronized(lock) {
-            stopVideoLocked()
+            stopVideoLocked(clearCodecConfig = true)
+        }
+    }
+
+    fun ensureVideoRendererReady(): Boolean {
+        synchronized(lock) {
+            val activeSurface = surface
+            if (activeSurface == null || !activeSurface.isValid) {
+                AasdkNative.nativeReportProjectionStats("video resume rendererReady=false surfaceValid=false")
+                return false
+            }
+            ensureVideoCodecLocked()
+            val ready = videoCodec != null && videoWorkerRunning
+            AasdkNative.nativeReportProjectionStats(
+                "video resume rendererReady=$ready cachedConfig=${lastVideoConfig?.size ?: 0}"
+            )
+            return ready
         }
     }
 
@@ -163,11 +179,14 @@ object AaProjectionSink : SurfaceHolder.Callback {
         val frame = VideoFrame(data, ptsUs, flags)
         maybeLogVideoPacket(data, ptsUs, flags, isIdr, isConfig)
         synchronized(videoQueueLock) {
-            if (!videoWorkerRunning) {
-                return
-            }
             if (isConfig) {
                 lastVideoConfig = data.copyOf()
+                AasdkNative.nativeReportProjectionStats(
+                    "video codec config cached bytes=${data.size} workerRunning=$videoWorkerRunning"
+                )
+            }
+            if (!videoWorkerRunning) {
+                return
             }
             if (videoNeedsKeyFrame) {
                 if (!isIdr && !isConfig) {
@@ -247,7 +266,15 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoRenderedFrames = 0
             videoMaxQueueDepth = 0
             videoMaxInputWaitMs = 0
-            lastVideoConfig = null
+            lastVideoConfig?.let { config ->
+                videoQueue.addLast(
+                    VideoFrame(config.copyOf(), 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                )
+                videoConfigQueuedForKeyFrame = true
+                AasdkNative.nativeReportProjectionStats(
+                    "video restart seeded cached config bytes=${config.size}"
+                )
+            }
         }
 
         val generation = videoWorkerGeneration + 1L
@@ -363,7 +390,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
         }
     }
 
-    private fun stopVideoWorkerLocked() {
+    private fun stopVideoWorkerLocked(clearCodecConfig: Boolean = false) {
         val oldDecodeWorker = videoWorker
         val oldOutputWorker = videoOutputWorker
         val invalidatedGeneration = videoWorkerGeneration
@@ -376,7 +403,9 @@ object AaProjectionSink : SurfaceHolder.Callback {
             videoNeedsKeyFrame = true
             videoConfigQueuedForKeyFrame = false
             videoRecoveryDrops = 0
-            lastVideoConfig = null
+            if (clearCodecConfig) {
+                lastVideoConfig = null
+            }
             videoQueuedFrames = 0
             videoInputMisses = 0
             videoRenderedFrames = 0
@@ -397,7 +426,8 @@ object AaProjectionSink : SurfaceHolder.Callback {
 
         AasdkNative.nativeReportProjectionStats(
             "video workers stopped generation=$invalidatedGeneration " +
-                "decodeAlive=${oldDecodeWorker?.isAlive == true} outputAlive=${oldOutputWorker?.isAlive == true}"
+                "decodeAlive=${oldDecodeWorker?.isAlive == true} outputAlive=${oldOutputWorker?.isAlive == true} " +
+                "clearConfig=$clearCodecConfig cachedConfig=${lastVideoConfig?.size ?: 0}"
         )
 
         videoWorker = null
@@ -406,22 +436,43 @@ object AaProjectionSink : SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         synchronized(lock) {
+            if (holder !== surfaceHolder) {
+                AasdkNative.nativeReportProjectionStats("surfaceCreated ignored stale holder")
+                return
+            }
             surface = holder.surface
+            AasdkNative.nativeReportProjectionStats(
+                "surfaceCreated active valid=${holder.surface?.isValid == true} cachedConfig=${lastVideoConfig?.size ?: 0}"
+            )
             ensureVideoCodecLocked()
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         synchronized(lock) {
+            if (holder !== surfaceHolder) {
+                AasdkNative.nativeReportProjectionStats("surfaceChanged ignored stale holder")
+                return
+            }
             surface = holder.surface
+            AasdkNative.nativeReportProjectionStats(
+                "surfaceChanged active ${width}x$height valid=${holder.surface?.isValid == true}"
+            )
             ensureVideoCodecLocked()
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         synchronized(lock) {
+            if (holder !== surfaceHolder) {
+                AasdkNative.nativeReportProjectionStats("surfaceDestroyed ignored stale holder")
+                return
+            }
+            AasdkNative.nativeReportProjectionStats(
+                "surfaceDestroyed active cachedConfig=${lastVideoConfig?.size ?: 0}"
+            )
             surface = null
-            stopVideoLocked()
+            stopVideoLocked(clearCodecConfig = false)
         }
     }
 
@@ -573,7 +624,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
     }
 
     private fun maybeLogVideoHealth() {
-        if (videoQueuedFrames <= 0 || videoQueuedFrames % 600L != 0L) {
+        if (videoQueuedFrames <= 0 || (videoQueuedFrames != 1L && videoQueuedFrames % 60L != 0L)) {
             return
         }
         val queueDepth = synchronized(videoQueueLock) { videoQueue.size }
@@ -635,8 +686,8 @@ object AaProjectionSink : SurfaceHolder.Callback {
         startVideoWorkerLocked()
     }
 
-    private fun stopVideoLocked() {
-        stopVideoWorkerLocked()
+    private fun stopVideoLocked(clearCodecConfig: Boolean = false) {
+        stopVideoWorkerLocked(clearCodecConfig)
         videoCodec?.runCatching {
             stop()
             release()
