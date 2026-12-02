@@ -149,6 +149,7 @@ class DiagnosticCaptureService : Service() {
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         createNotificationChannel()
         registerDiagnosticReceiver()
+        DiagnosticsHeartbeatReceiver.schedule(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -166,7 +167,7 @@ class DiagnosticCaptureService : Service() {
                 if (!screenActive) {
                     beginScreenSession("manual-snapshot")
                 }
-                captureSystemSnapshot("manual")
+                captureSystemSnapshot(intent?.getStringExtra("snapshot_reason") ?: "manual")
             }
 
             else -> {
@@ -339,8 +340,12 @@ class DiagnosticCaptureService : Service() {
                 ?.firstOrNull { it.processName == "com.bv.libauto.yaris" }
         }.getOrNull()
 
-        val pidFromShell = runCatching {
-            val process = ProcessBuilder("sh", "-c", "pidof com.bv.libauto.yaris")
+        val shellProbe = runCatching {
+            val process = ProcessBuilder(
+                "sh",
+                "-c",
+                "pidof com.bv.libauto.yaris; ps -A 2>/dev/null | grep com.bv.libauto.yaris"
+            )
                 .redirectErrorStream(true)
                 .start()
             val output = process.inputStream.bufferedReader().use { it.readText().trim() }
@@ -350,8 +355,8 @@ class DiagnosticCaptureService : Service() {
 
         val state = if (processInfo != null) {
             "present=true pid=${processInfo.pid} importance=${processInfo.importance} lru=${processInfo.lru}"
-        } else if (pidFromShell.isNotBlank()) {
-            "present=true pid=$pidFromShell source=pidof"
+        } else if (shellProbe.isNotBlank()) {
+            "present=true source=shell probe=${shellProbe.replace("\n", " | ")}"
         } else {
             "present=false"
         }
