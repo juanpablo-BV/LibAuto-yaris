@@ -4,6 +4,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.ActivityManager
+import android.os.PowerManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothProfile
@@ -34,12 +36,22 @@ class DiagnosticCaptureService : Service() {
     private lateinit var audioManager: AudioManager
     private val handler = Handler(Looper.getMainLooper())
     private var lastAudioState = ""
+    private var lastLibAutoState = ""
+    private var lastSystemState = ""
     private var running = false
+    private var pollCounter = 0L
 
     private val audioPoll = object : Runnable {
         override fun run() {
             if (!running) return
             logAudioState()
+            pollCounter += 1L
+            if (pollCounter % 2L == 0L) {
+                logLibAutoState()
+            }
+            if (pollCounter % 5L == 0L) {
+                logSystemState()
+            }
             handler.postDelayed(this, 1000L)
         }
     }
@@ -129,6 +141,8 @@ class DiagnosticCaptureService : Service() {
         )
         logBluetoothState()
         logAudioState(force = true)
+        logLibAutoState(force = true)
+        logSystemState(force = true)
         handler.post(audioPoll)
         captureSystemSnapshot("capture-start")
     }
@@ -193,6 +207,53 @@ class DiagnosticCaptureService : Service() {
         if (force || state != lastAudioState) {
             lastAudioState = state
             DiagnosticLog.append(this, "AUDIO", state)
+        }
+    }
+
+    private fun logLibAutoState(force: Boolean = false) {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val processInfo = runCatching {
+            activityManager.runningAppProcesses
+                ?.firstOrNull { it.processName == "com.bv.libauto.yaris" }
+        }.getOrNull()
+
+        val pidFromShell = runCatching {
+            val process = ProcessBuilder("sh", "-c", "pidof com.bv.libauto.yaris")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+            process.waitFor(1, TimeUnit.SECONDS)
+            output
+        }.getOrDefault("")
+
+        val state = if (processInfo != null) {
+            "present=true pid=${processInfo.pid} importance=${processInfo.importance} lru=${processInfo.lru}"
+        } else if (pidFromShell.isNotBlank()) {
+            "present=true pid=$pidFromShell source=pidof"
+        } else {
+            "present=false"
+        }
+
+        if (force || state != lastLibAutoState) {
+            lastLibAutoState = state
+            DiagnosticLog.append(this, "LIBAUTO", state)
+        }
+    }
+
+    private fun logSystemState(force: Boolean = false) {
+        val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memoryInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memoryInfo)
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+
+        val state = "interactive=${powerManager.isInteractive} " +
+            "lowMemory=${memoryInfo.lowMemory} " +
+            "availMemMB=${memoryInfo.availMem / (1024L * 1024L)} " +
+            "thresholdMB=${memoryInfo.threshold / (1024L * 1024L)}"
+
+        if (force || state != lastSystemState) {
+            lastSystemState = state
+            DiagnosticLog.append(this, "SYSTEM_STATE", state)
         }
     }
 
