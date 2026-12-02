@@ -8,13 +8,11 @@ import android.view.accessibility.AccessibilityWindowInfo
 
 class HeadunitAccessibilityService : AccessibilityService() {
 
+    private var lastServiceKickMs = 0L
+
     override fun onServiceConnected() {
-        ContextCompat.startForegroundService(
-            this,
-            Intent(this, DiagnosticCaptureService::class.java).apply {
-                action = DiagnosticCaptureService.ACTION_START
-            }
-        )
+        DiagnosticsHeartbeatReceiver.schedule(this)
+        kickCaptureService("accessibility-connected")
         DiagnosticLog.append(this, "ACCESSIBILITY", "service connected; diagnostics capture requested")
     }
 
@@ -22,17 +20,51 @@ class HeadunitAccessibilityService : AccessibilityService() {
         event ?: return
         val pkg = event.packageName?.toString().orEmpty()
         val cls = event.className?.toString().orEmpty()
+
+        kickCaptureService("accessibility-event")
+
         DiagnosticLog.append(
             this,
             "WINDOW",
             "event=${eventName(event.eventType)} package=$pkg class=$cls windowId=${event.windowId}"
         )
 
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            (pkg == "com.nwd.android.phone" || pkg == "com.bt.bc03" || pkg.contains("phone", ignoreCase = true))
+        ) {
+            DiagnosticLog.append(
+                this,
+                "PHONE_OVERLAY",
+                "package=$pkg class=$cls windowId=${event.windowId}"
+            )
+            ContextCompat.startForegroundService(
+                this,
+                Intent(this, DiagnosticCaptureService::class.java).apply {
+                    action = DiagnosticCaptureService.ACTION_SNAPSHOT
+                    putExtra("snapshot_reason", "phone-overlay:$pkg/$cls")
+                }
+            )
+        }
+
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         ) {
             dumpWindows()
         }
+    }
+
+    private fun kickCaptureService(reason: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastServiceKickMs < 30_000L) return
+        lastServiceKickMs = now
+
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, DiagnosticCaptureService::class.java).apply {
+                action = DiagnosticCaptureService.ACTION_START
+                putExtra("start_reason", reason)
+            }
+        )
     }
 
     override fun onInterrupt() {
