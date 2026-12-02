@@ -37,6 +37,11 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".DiagnosticsHeartbeatReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <service
             android:name=".HeadunitAccessibilityService"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
