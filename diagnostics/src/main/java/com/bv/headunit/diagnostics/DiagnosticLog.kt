@@ -88,6 +88,16 @@ object DiagnosticLog {
 
     fun append(context: Context, source: String, message: String) {
         synchronized(lock) {
+            if (activeFile != null &&
+                System.currentTimeMillis() - activeStartedAtMs >= SEGMENT_MS
+            ) {
+                val current = activeFile
+                if (current != null) {
+                    appendLocked(current, "SEGMENT", "rotation due from append path")
+                    finalizeLocked(context, current, "append-path rotation")
+                }
+            }
+
             val output = activeFile ?: startSegment(context, "implicit")
             appendLocked(output, source, message)
         }
