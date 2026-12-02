@@ -1,3 +1,4 @@
+# Diagnostics V1.1: wake/resume heartbeat + phone overlay tagging
 name: Build BV Headunit Diagnostics
 
 on:
