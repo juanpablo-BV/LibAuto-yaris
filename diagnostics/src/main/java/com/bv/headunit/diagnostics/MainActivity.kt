@@ -21,7 +21,16 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(buildUi())
-        updateStatus("Listo. Activa Accesibilidad y después inicia la captura.")
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, DiagnosticCaptureService::class.java).apply {
+                action = DiagnosticCaptureService.ACTION_START
+            }
+        )
+        updateStatus(
+            "Captura automática iniciada. Sólo falta habilitar Accesibilidad una vez. " +
+                "Los bloques cerrados se guardan en Download/BVHeadunitDiagnostics."
+        )
     }
 
     override fun onResume() {
@@ -50,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
-            text = "Overlay • HFP/SCO • audio routing • system snapshot"
+            text = "Automático • bloques de 10 min • overlay • HFP/SCO • audio routing"
             textSize = 16f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -69,7 +78,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }, matchWrap())
 
-        root.addView(makeButton("2. Iniciar captura") {
+        root.addView(makeButton("Iniciar captura manualmente (respaldo)") {
             ContextCompat.startForegroundService(
                 this,
                 Intent(this, DiagnosticCaptureService::class.java).apply {
@@ -98,7 +107,7 @@ class MainActivity : AppCompatActivity() {
             updateStatus("Captura detenida.")
         }, matchWrap())
 
-        root.addView(makeButton("Exportar / compartir último log") {
+        root.addView(makeButton("Compartir bloque temporal actual") {
             shareLatestLog()
         }, matchWrap())
 
