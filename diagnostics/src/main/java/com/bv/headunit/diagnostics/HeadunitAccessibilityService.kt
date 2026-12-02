@@ -1,13 +1,21 @@
 package com.bv.headunit.diagnostics
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import androidx.core.content.ContextCompat
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 
 class HeadunitAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
-        DiagnosticLog.append(this, "ACCESSIBILITY", "service connected")
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, DiagnosticCaptureService::class.java).apply {
+                action = DiagnosticCaptureService.ACTION_START
+            }
+        )
+        DiagnosticLog.append(this, "ACCESSIBILITY", "service connected; diagnostics capture requested")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
