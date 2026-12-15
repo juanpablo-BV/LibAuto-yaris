@@ -29,12 +29,15 @@ class DiagnosticCaptureService : Service() {
         const val ACTION_START = "com.bv.headunit.diagnostics.START"
         const val ACTION_STOP = "com.bv.headunit.diagnostics.STOP"
         const val ACTION_SNAPSHOT = "com.bv.headunit.diagnostics.SNAPSHOT"
+        const val ACTION_ILLUMINATION_MARKER = "com.bv.headunit.diagnostics.ILLUMINATION_MARKER"
+        const val EXTRA_ILLUMINATION_MARKER = "illumination_marker"
         private const val CHANNEL_ID = "bv_diagnostics"
         private const val NOTIFICATION_ID = 4401
     }
 
     private lateinit var audioManager: AudioManager
     private lateinit var powerManager: PowerManager
+    private lateinit var illumination: IlluminationDiagnostics
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -50,6 +53,7 @@ class DiagnosticCaptureService : Service() {
             if (!running || !screenActive) return
 
             logAudioState()
+            illumination.sample("poll")
             pollCounter += 1L
 
             if (pollCounter % 2L == 0L) {
@@ -70,6 +74,7 @@ class DiagnosticCaptureService : Service() {
                 logAudioState(force = true)
                 logLibAutoState(force = true)
                 logSystemState(force = true)
+                illumination.sample("segment-rotation", force = true)
             }
 
             handler.postDelayed(this, 1000L)
@@ -147,6 +152,7 @@ class DiagnosticCaptureService : Service() {
         super.onCreate()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        illumination = IlluminationDiagnostics(this, handler)
         createNotificationChannel()
         registerDiagnosticReceiver()
         DiagnosticsHeartbeatReceiver.schedule(this)
@@ -157,6 +163,17 @@ class DiagnosticCaptureService : Service() {
             ACTION_STOP -> {
                 stopCapture()
                 stopSelf()
+            }
+
+            ACTION_ILLUMINATION_MARKER -> {
+                ensureForeground()
+                if (!running) startCapture()
+                if (!screenActive && powerManager.isInteractive) {
+                    beginScreenSession("manual-illumination-marker")
+                }
+                if (screenActive) {
+                    intent?.getStringExtra(EXTRA_ILLUMINATION_MARKER)?.let { illumination.mark(it) }
+                }
             }
 
             ACTION_SNAPSHOT -> {
@@ -181,6 +198,7 @@ class DiagnosticCaptureService : Service() {
 
     override fun onDestroy() {
         stopCapture()
+        illumination.close()
         runCatching { unregisterReceiver(receiver) }
         super.onDestroy()
     }
@@ -224,6 +242,7 @@ class DiagnosticCaptureService : Service() {
         resetStateCache()
 
         DiagnosticLog.startSegment(this, reason)
+        illumination.start()
         DiagnosticLog.append(
             this,
             "SYSTEM",
@@ -251,6 +270,7 @@ class DiagnosticCaptureService : Service() {
         logSystemState(force = true)
 
         handler.removeCallbacks(diagnosticPoll)
+        illumination.stop()
 
         DiagnosticLog.append(
             this,
@@ -410,6 +430,7 @@ class DiagnosticCaptureService : Service() {
 
     private fun captureSystemSnapshot(reason: String) {
         if (!screenActive) return
+        illumination.sample("snapshot:" + reason, force = true)
 
         thread(name = "bv-diagnostics-snapshot") {
             DiagnosticLog.append(this, "SNAPSHOT", "begin reason=$reason")
