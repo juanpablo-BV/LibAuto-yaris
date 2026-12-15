@@ -1,4 +1,4 @@
-# Diagnostics V1.1: wake/resume heartbeat + phone overlay tagging
+# Diagnostics v0.2: read-only illumination signal investigation
 name: Build BV Headunit Diagnostics
 
 on:
@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - feature/headunit-diagnostics-v1
+      - feature/diagnostics-illumination-v02
     paths:
       - "diagnostics/**"
       - "settings.gradle"
@@ -45,11 +46,11 @@ jobs:
           mkdir -p artifacts
           APK="$(find diagnostics/build/outputs/apk -type f -name '*.apk' | head -n 1)"
           test -n "$APK"
-          cp "$APK" artifacts/BV-Headunit-Diagnostics-v1.apk
+          cp "$APK" artifacts/BV-Headunit-Diagnostics-v0.2.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: BV-Headunit-Diagnostics-v1
-          path: artifacts/BV-Headunit-Diagnostics-v1.apk
+          name: BV-Headunit-Diagnostics-v0.2
+          path: artifacts/BV-Headunit-Diagnostics-v0.2.apk
           if-no-files-found: error
