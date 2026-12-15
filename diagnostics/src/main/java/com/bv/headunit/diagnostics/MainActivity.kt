@@ -50,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "BV Headunit Diagnostics"
+            text = "BV Headunit Diagnostics v0.2"
             textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
-            text = "Automático • bloques de 10 min • overlay • HFP/SCO • audio routing"
+            text = "Automático • bloques de 10 min • audio • iluminación"
             textSize = 16f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -98,6 +98,23 @@ class MainActivity : AppCompatActivity() {
             updateStatus("Snapshot solicitado.")
         }, matchWrap())
 
+        root.addView(TextView(this).apply {
+            text = "Prueba de luces (estacionado): cambia el interruptor físico, espera 2 segundos y pulsa la opción correspondiente. Espera al menos 5 segundos entre marcas. Secuencia: apagadas → posición → bajas → apagadas."
+            textSize = 16f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 20, 0, 6)
+        }, matchWrap())
+
+        root.addView(makeButton("Marcar luces APAGADAS") {
+            markIllumination("LIGHTS_OFF", "Luces apagadas")
+        }, matchWrap())
+        root.addView(makeButton("Marcar luces de POSICIÓN") {
+            markIllumination("POSITION_LIGHTS", "Luces de posición")
+        }, matchWrap())
+        root.addView(makeButton("Marcar luces BAJAS") {
+            markIllumination("LOW_BEAM", "Luces bajas")
+        }, matchWrap())
+
         root.addView(makeButton("Detener captura") {
             startService(
                 Intent(this, DiagnosticCaptureService::class.java).apply {
@@ -114,6 +131,17 @@ class MainActivity : AppCompatActivity() {
         scroll.addView(root)
         scroll.setBackgroundColor(Color.rgb(18, 20, 24))
         return scroll
+    }
+
+    private fun markIllumination(marker: String, label: String) {
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, DiagnosticCaptureService::class.java).apply {
+                action = DiagnosticCaptureService.ACTION_ILLUMINATION_MARKER
+                putExtra(DiagnosticCaptureService.EXTRA_ILLUMINATION_MARKER, marker)
+            }
+        )
+        updateStatus("Marca solicitada: " + label + ". Espera al menos 5 segundos.")
     }
 
     private fun makeButton(label: String, action: () -> Unit): Button {
