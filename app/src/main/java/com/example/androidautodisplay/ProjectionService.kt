@@ -26,6 +26,7 @@ class ProjectionService : Service() {
     private lateinit var transportController: TransportTestController
     private lateinit var usbController: UsbIoController
     private lateinit var wirelessController: WirelessAaController
+    private lateinit var illuminationManager: IlluminationManager
     private val logBuffer = ArrayDeque<String>()
     private val usbLogBuffer = ArrayDeque<String>()
     private var projectionRunning = false
@@ -138,6 +139,8 @@ class ProjectionService : Service() {
         UsbJniBridge.attach(usbController)
         val initOk = AasdkNative.nativeInit()
         AasdkNative.nativeSetLogPath(LogFileHelper.getNativeLogFile(this).absolutePath)
+        illuminationManager = IlluminationManager(this)
+        illuminationManager.start()
         applyProjectionResolutionSetting()
         appendUsbLog("AASDK native init result: $initOk")
         appendUsbLog("Native file logging: ${LogFileHelper.getNativeLogFile(this).absolutePath}")
@@ -711,6 +714,7 @@ class ProjectionService : Service() {
     }
 
     override fun onDestroy() {
+        if (::illuminationManager.isInitialized) illuminationManager.stop()
         unregisterReceiver(usbPermissionReceiver)
         UsbJniBridge.detach()
         if (::wirelessController.isInitialized) {
