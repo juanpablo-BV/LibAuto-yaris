@@ -167,6 +167,8 @@ std::atomic<bool> g_microphone_permission_granted{false};
 std::atomic<bool> g_car_speed_sensor_started{false};
 std::atomic<bool> g_navigation_focus_active{false};
 std::atomic<int32_t> g_latest_car_speed_mps{0};
+// Cached across AA connection/reconnection; day remains the initial fallback.
+std::atomic<bool> g_latest_night_mode{false};
 std::atomic<uint64_t> g_touch_event_count{0};
 std::atomic<uint64_t> g_touch_drop_count{0};
 std::atomic<uint64_t> g_touch_coalesce_count{0};
@@ -1877,6 +1879,33 @@ public:
         notifyJavaTransportStalledIfFatal(e, "sensor-channel");
     }
 
+    // All subscription and send state is confined to this session's strand.
+    void sendNightModeIfChanged(bool force = false) {
+        if (!night_sensor_started_ || channel_failed_) {
+            return;
+        }
+        auto channel = channel_.lock();
+        if (channel == nullptr) {
+            return;
+        }
+        const bool night = g_latest_night_mode.load();
+        const int value = night ? 1 : 0;
+        if (!force && last_night_sent_ == value) {
+            return;
+        }
+        last_night_sent_ = value;
+        proto::messages::SensorEventIndication indication;
+        indication.add_night_mode()->set_is_night(night);
+        auto promise = channel::SendPromise::defer(strand_);
+        promise->then(
+            [night]() {
+                native_log::Logf(LOG_TAG, "I", "AA NIGHT_DATA sent is_night=%d", night ? 1 : 0);
+            },
+            [self = shared_from_this()](const error::Error& e) { self->onChannelError(e); }
+        );
+        channel->sendSensorEventIndication(indication, std::move(promise));
+    }
+
 private:
     void sendInitialSensorEvent(proto::enums::SensorType_Enum sensor_type) {
         auto channel = channel_.lock();
@@ -1887,7 +1916,9 @@ private:
         if (sensor_type == proto::enums::SensorType_Enum_DRIVING_STATUS) {
             indication.add_driving_status()->set_status(proto::enums::DrivingStatus_Enum_UNRESTRICTED);
         } else if (sensor_type == proto::enums::SensorType_Enum_NIGHT_DATA) {
-            indication.add_night_mode()->set_is_night(false);
+            night_sensor_started_ = true;
+            sendNightModeIfChanged(true);
+            return;
         } else if (sensor_type == proto::enums::SensorType_Enum_CAR_SPEED) {
             auto* speed = indication.add_speed();
             speed->set_speed(g_latest_car_speed_mps.load());
@@ -1917,6 +1948,8 @@ private:
     std::weak_ptr<channel::sensor::SensorServiceChannel> channel_;
     boost::asio::io_service::strand& strand_;
     bool channel_failed_ = false;
+    bool night_sensor_started_ = false;
+    int last_night_sent_ = -1;
 };
 
 class AndroidAudioInputHandler
@@ -2892,6 +2925,35 @@ Java_com_example_androidautodisplay_AasdkNative_nativeSetVideoFocus(
         handler->setVideoFocus(focus);
     });
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_androidautodisplay_AasdkNative_nativeSetNightMode(
+    JNIEnv*,
+    jobject,
+    jboolean isNight) {
+    const bool night = isNight == JNI_TRUE;
+    const bool previous = g_latest_night_mode.exchange(night);
+    if (previous == night) {
+        return;
+    }
+    native_log::Logf(LOG_TAG, "I", "ILLUMINATION cached is_night=%d", night ? 1 : 0);
+    std::shared_ptr<AaSession> session;
+    {
+        std::lock_guard<std::mutex> lock(g_session_mutex);
+        session = g_session;
+    }
+    if (session == nullptr || session->sensor_handler == nullptr) {
+        return;
+    }
+    auto handler = std::dynamic_pointer_cast<AndroidSensorHandler>(session->sensor_handler);
+    if (handler != nullptr) {
+        // Read the latest cached value on the strand; do not enqueue stale values
+        // or send before the phone has subscribed to the sensor.
+        boost::asio::post(session->strand, [handler]() {
+            handler->sendNightModeIfChanged();
+        });
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
