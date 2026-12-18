@@ -48,6 +48,7 @@ internal class BvLauncherUi(
     private var full = false
     private var technical = false
     private var lastPanelKey: String? = null
+    private var lastChromeKey: String? = null
     private var dataStatus: TextView? = null
     private var running = false
     private val ticker = Handler(Looper.getMainLooper())
@@ -108,7 +109,7 @@ internal class BvLauncherUi(
                 marginEnd = dp(4)
             })
         }
-        scroll.addView(panelContent, ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        scroll.addView(panelContent, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         panel.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
             topMargin = headerHeight
@@ -149,6 +150,8 @@ internal class BvLauncherUi(
     fun showHome() {
         select(Page.HOME)
     }
+
+    fun hasOpenPage(): Boolean = page != Page.HOME && !full && !technical
 
     fun goBack(): Boolean {
         if (page == Page.HOME || full || technical) return false
@@ -198,11 +201,15 @@ internal class BvLauncherUi(
         }
         clock.setTextColor(palette.text)
         clock.text = DateFormat.getTimeFormat(activity).format(Date())
-        styleButton(home, page == Page.HOME)
-        styleButton(expand, true)
-        styleButton(collapse, true)
-        styleButton(technicalBack, true)
-        tabs.forEach { (tab, button) -> styleButton(button, page == tab) }
+        val chromeKey = page.name + "/" + (palette == night)
+        if (chromeKey != lastChromeKey) {
+            lastChromeKey = chromeKey
+            styleButton(home, page == Page.HOME)
+            styleButton(expand, true)
+            styleButton(collapse, true)
+            styleButton(technicalBack, true)
+            tabs.forEach { (tab, button) -> styleButton(button, page == tab) }
+        }
 
         // Rebuild only if the actual displayed page or its state changes.
         val key = page.name + "/" + projection + "/" + starting + "/" + (palette == night)
