@@ -53,6 +53,10 @@ class MainActivity : AppCompatActivity() {
     )
 
     private lateinit var launcherContainer: View
+    private lateinit var bvLauncher: BvLauncherUi
+    private lateinit var quickExportLogcatButton: Button
+    private var bvFullscreen = false
+    private var bvTechnical = false
     private lateinit var projectionContainer: View
     private lateinit var projectionStatus: TextView
     private lateinit var usbDeviceList: LinearLayout
@@ -436,7 +440,8 @@ class MainActivity : AppCompatActivity() {
         projectionNativeAspectCheckbox = findViewById(R.id.projection_native_aspect_checkbox)
         autoConnectCheckbox = findViewById(R.id.autoconnect_checkbox)
         mediaKeySettingsButton = findViewById(R.id.media_key_settings_button)
-        findViewById<Button>(R.id.quick_export_logcat_button).setOnClickListener {
+        quickExportLogcatButton = findViewById(R.id.quick_export_logcat_button)
+        quickExportLogcatButton.setOnClickListener {
             startService(Intent(this, ProjectionService::class.java).apply {
                 action = Constants.ACTION_USB_EXPORT_LOGCAT
             })
@@ -493,6 +498,23 @@ class MainActivity : AppCompatActivity() {
         testAudioButton = findViewById(R.id.test_audio_button)
         videoSink = VideoSink(videoSurface)
         AaProjectionSink.bindSurfaceView(videoSurface)
+        bvLauncher = BvLauncherUi(
+            activity = this,
+            root = findViewById(R.id.root),
+            onExpand = { setBvFullscreen(true) },
+            onCollapse = { setBvFullscreen(false) },
+            onTechnical = { openBvTechnicalSettings() },
+            onExitTechnical = { closeBvTechnicalSettings() },
+            onExport = { quickExportLogcatButton.performClick() }
+        )
+        projectionContainer.addOnLayoutChangeListener { _, left, top, right, bottom,
+            oldLeft, oldTop, oldRight, oldBottom ->
+            if (projectionContainer.visibility == View.VISIBLE &&
+                (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) {
+                updateVideoSurfaceLayout()
+            }
+        }
+        renderBvLauncher()
         configureProjectionTouch()
         configureProjectionResolutionPicker()
         configureAutoConnect()
@@ -693,6 +715,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         LogFileHelper.appendEvent(this, "MainActivity", "onResume")
+        bvLauncher.start()
         MicInputBridge.setPermissionGranted(hasMicrophonePermission())
         updateWifiStatus()
         updateNetworkInfo()
@@ -761,6 +784,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         LogFileHelper.appendEvent(this, "MainActivity", "onPause")
+        bvLauncher.stop()
         if (statusReceiverRegistered) {
             try {
                 unregisterReceiver(statusReceiver)
@@ -775,6 +799,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         LogFileHelper.appendEvent(this, "MainActivity", "onDestroy")
+        if (::bvLauncher.isInitialized) bvLauncher.stop()
         CarSensorBridge.stop()
         systemUiHandler.removeCallbacks(delayedSystemUiHide)
         videoSink.stop()
@@ -1179,17 +1204,78 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    /**
+     * BV view modes only change container bounds and native chrome. Never
+     * stop/restart the AA session or replace the active surface to resize it.
+     */
+    private fun renderBvLauncher() {
+        if (!::bvLauncher.isInitialized) return
+        val hasProjection = projectionContainer.visibility == View.VISIBLE
+        val showTechnical = bvTechnical && !hasProjection
+        launcherContainer.visibility = if (showTechnical) View.VISIBLE else View.GONE
+        quickExportLogcatButton.visibility = launcherContainer.visibility
+        mediaKeySettingsButton.visibility = launcherContainer.visibility
+
+        val technicalParams = launcherContainer.layoutParams as FrameLayout.LayoutParams
+        val technicalTop = if (showTechnical) bvLauncher.headerHeight else 0
+        if (technicalParams.topMargin != technicalTop) {
+            technicalParams.topMargin = technicalTop
+            launcherContainer.layoutParams = technicalParams
+        }
+
+        val params = projectionContainer.layoutParams as FrameLayout.LayoutParams
+        val top = if (bvFullscreen) 0 else bvLauncher.headerHeight
+        val bottom = if (bvFullscreen) 0 else bvLauncher.footerHeight
+        if (params.topMargin != top || params.bottomMargin != bottom) {
+            params.topMargin = top
+            params.bottomMargin = bottom
+            projectionContainer.layoutParams = params
+            if (hasProjection) updateVideoSurfaceLayout()
+        }
+        bvLauncher.render(hasProjection, projectionStarting, bvFullscreen, showTechnical)
+    }
+
+    private fun openBvTechnicalSettings() {
+        if (projectionContainer.visibility == View.VISIBLE || projectionStarting) {
+            android.widget.Toast.makeText(
+                this, "Desconecta Android Auto antes de cambiar los ajustes técnicos.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        bvTechnical = true
+        renderBvLauncher()
+        refreshUsbDeviceList()
+    }
+
+    private fun closeBvTechnicalSettings() {
+        bvTechnical = false
+        hideMediaKeySettings()
+        bvLauncher.showHome()
+        renderBvLauncher()
+    }
+
+    private fun setBvFullscreen(fullscreen: Boolean) {
+        if (projectionContainer.visibility != View.VISIBLE || bvFullscreen == fullscreen) return
+        bvFullscreen = fullscreen
+        bvLauncher.showHome()
+        renderBvLauncher()
+        LogFileHelper.appendEvent(this, "BVLauncher", "projection fullscreen=" + fullscreen)
+    }
+
     private fun showProjectionScreen() {
         cancelPendingProjectionClose()
         if (projectionContainer.visibility != View.VISIBLE) {
             LogFileHelper.appendEvent(this, "MainActivity", "showProjectionScreen")
+            bvFullscreen = false
+            bvTechnical = false
+            bvLauncher.showHome()
         }
-        launcherContainer.visibility = View.GONE
-        mediaKeySettingsButton.visibility = View.GONE
         mediaKeySettingsOverlay.visibility = View.GONE
         projectionContainer.visibility = View.VISIBLE
         videoSurface.visibility = View.VISIBLE
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        renderBvLauncher()
         updateVideoSurfaceLayout()
         reclaimSystemUi()
     }
@@ -1208,8 +1294,10 @@ class MainActivity : AppCompatActivity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         videoSurface.visibility = View.GONE
         projectionContainer.visibility = View.GONE
-        launcherContainer.visibility = View.VISIBLE
-        mediaKeySettingsButton.visibility = View.VISIBLE
+        bvFullscreen = false
+        bvTechnical = false
+        bvLauncher.showHome()
+        renderBvLauncher()
         projectionStatus.visibility = View.VISIBLE
         projectionStatus.text = getString(R.string.projection_connecting)
         usbLogStatusText.text = getString(R.string.launcher_footer)
@@ -1378,6 +1466,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         handleMediaKeyLearningEvent(event)?.let { return it }
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && ::bvLauncher.isInitialized &&
+            (bvTechnical || bvLauncher.hasOpenPage())) {
+            return super.dispatchKeyEvent(event)
+        }
         val scanCode = aaButtonCodeForKeyEvent(event)
         if (scanCode != null && projectionContainer.visibility == View.VISIBLE) {
             if (sendAaButtonKeyEvent(scanCode, event)) {
@@ -1394,6 +1486,11 @@ class MainActivity : AppCompatActivity() {
                     hideMediaKeySettings()
                     return
                 }
+                if (bvTechnical) {
+                    closeBvTechnicalSettings()
+                    return
+                }
+                if (bvLauncher.goBack()) return
                 if (projectionContainer.visibility == View.VISIBLE) {
                     sendAaButtonClick(AA_KEYCODE_BACK)
                     return
