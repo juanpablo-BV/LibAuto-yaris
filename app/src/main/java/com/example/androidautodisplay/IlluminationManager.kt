@@ -68,6 +68,7 @@ internal class IlluminationManager(context: Context) {
         val nightReference = read(NIGHT_REFERENCE)
         val reading = current to nightReference
         val night = classify(current, nightReference)
+        latestSnapshot = Snapshot(current, nightReference, night, night ?: latestSnapshot.effectiveNight)
         if (reading != lastReading) {
             lastReading = reading
             LogFileHelper.appendEvent(
@@ -86,7 +87,19 @@ internal class IlluminationManager(context: Context) {
         Settings.System.getString(resolver, key)?.trim()?.toIntOrNull()
     }.getOrNull()
 
+    internal data class Snapshot(
+        val current: Int?,
+        val nightReference: Int?,
+        val detectedNight: Boolean?,
+        val effectiveNight: Boolean?
+    )
+
     companion object {
+        // Same process as the Activity; UI reads the exact state used by AA.
+        @Volatile
+        var latestSnapshot = Snapshot(null, null, null, null)
+            private set
+
         private const val CURRENT = "key_system_true_value_backlight"
         private const val NIGHT_REFERENCE = "mcu_back_light_night"
 
