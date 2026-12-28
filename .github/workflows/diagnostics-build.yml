@@ -1,4 +1,4 @@
-# Diagnostics v0.3: read-only Bluetooth / OBD connectivity investigation
+# Diagnostics v0.4: read-only ELM survey and firmware inventory
 name: Build BV Headunit Diagnostics
 
 on:
@@ -6,7 +6,7 @@ on:
   push:
     branches:
       - feature/headunit-diagnostics-v1
-      - feature/diagnostics-obd-v03
+      - feature/diagnostics-obd-v04
     paths:
       - "diagnostics/**"
       - "settings.gradle"
@@ -39,18 +39,18 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build diagnostics APK
-        run: ./gradlew :diagnostics:assembleDebug --stacktrace
+        run: ./gradlew :diagnostics:testDebugUnitTest :diagnostics:assembleDebug --stacktrace
 
       - name: Collect APK
         run: |
           mkdir -p artifacts
           APK="$(find diagnostics/build/outputs/apk -type f -name '*.apk' | head -n 1)"
           test -n "$APK"
-          cp "$APK" artifacts/BV-Headunit-Diagnostics-v0.3.apk
+          cp "$APK" artifacts/BV-Headunit-Diagnostics-v0.4.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: BV-Headunit-Diagnostics-v0.3
-          path: artifacts/BV-Headunit-Diagnostics-v0.3.apk
+          name: BV-Headunit-Diagnostics-v0.4
+          path: artifacts/BV-Headunit-Diagnostics-v0.4.apk
           if-no-files-found: error

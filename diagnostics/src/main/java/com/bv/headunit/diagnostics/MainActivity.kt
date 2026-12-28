@@ -50,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "BV Headunit Diagnostics v0.3"
+            text = "BV Headunit Diagnostics v0.4"
             textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -117,6 +117,10 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(makeButton("Diagnóstico OBD-II / Bluetooth") {
             startActivity(Intent(this, ObdProbeActivity::class.java))
+        }, matchWrap())
+
+        root.addView(makeButton("Inventario de firmware (evaluar root)") {
+            startActivity(Intent(this, RootInventoryActivity::class.java))
         }, matchWrap())
 
         root.addView(makeButton("Detener captura") {

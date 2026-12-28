@@ -28,8 +28,8 @@ import androidx.appcompat.app.AppCompatActivity
 import java.util.Locale
 
 /**
- * Foreground-only capability check. No pairing requests, ELM commands, ECU
- * reads/writes, USB permission requests, or changes to system Bluetooth settings.
+ * Foreground-only ELM survey. Explicitly selected adapter, read-only mode 01,
+ * no ECU writes, USB permission requests, or automatic pairing.
  */
 class ObdProbeActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
@@ -37,6 +37,10 @@ class ObdProbeActivity : AppCompatActivity() {
         get() = getSystemService(BluetoothManager::class.java)?.adapter
     private lateinit var report: TextView
     private lateinit var devices: LinearLayout
+    private lateinit var bonded: LinearLayout
+    private var elmTransport: ElmTransport? = null
+    private var elmThread: Thread? = null
+    private var elmTimeout: Runnable? = null
     private val lines = mutableListOf<String>()
     private val discovered = linkedMapOf<String, BluetoothDevice>()
     private var scan: ScanCallback? = null
@@ -62,9 +66,13 @@ class ObdProbeActivity : AppCompatActivity() {
         layout.addView(TextView(this).apply {
             text = "Prueba estacionado. Conecta el adaptador y pon el contacto. " +
                 "Para evitar interferencias, prueba primero sin Android Auto inalámbrico. " +
-                "No se enviarán comandos al vehículo."
+                "Sólo consultas OBD-II de lectura; no se borrarán códigos ni cambiará la ECU."
             textSize = 16f
             setTextColor(Color.LTGRAY)
+        })
+        layout.addView(button("Vincular adaptador en ajustes Bluetooth") {
+            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+                .onFailure { log("No se pudieron abrir los ajustes Bluetooth de Android.") }
         })
         layout.addView(button("Inventario Bluetooth clásico / USB") { inventory() })
         layout.addView(button("Buscar dispositivos BLE (10 segundos)") { requestScan() })
@@ -75,14 +83,24 @@ class ObdProbeActivity : AppCompatActivity() {
                 putExtra(Intent.EXTRA_TEXT, lines.joinToString("\n"))
             }, "Compartir diagnóstico OBD-II"))
         })
+        layout.addView(TextView(this).apply {
+            text = "Vinculados: selecciona únicamente tu adaptador OBD-II."
+            setTextColor(Color.LTGRAY)
+        })
+        bonded = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(bonded)
+        layout.addView(TextView(this).apply {
+            text = "Dispositivos BLE encontrados:"
+            setTextColor(Color.LTGRAY)
+        })
+        devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(devices)
         report = TextView(this).apply {
             textSize = 14f
             setTextColor(Color.WHITE)
             setTextIsSelectable(true)
         }
         layout.addView(report)
-        devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        layout.addView(devices)
         setContentView(ScrollView(this).apply { addView(layout) })
         inventory()
     }
@@ -111,13 +129,14 @@ class ObdProbeActivity : AppCompatActivity() {
 
     private fun log(message: String) {
         lines.add(message)
-        if (lines.size > 500) lines.removeAt(0)
+        if (lines.size > 850) lines.removeAt(0)
         report.text = lines.joinToString("\n")
         // Keep the existing export path as well as the separate text share.
         runCatching { DiagnosticLog.append(this, "OBD_PROBE", message) }
     }
 
     private fun inventory() {
+        bonded.removeAllViews()
         val pm = packageManager
         log("Android API ${android.os.Build.VERSION.SDK_INT}; BLE feature=${pm.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)}")
         try {
@@ -129,6 +148,15 @@ class ObdProbeActivity : AppCompatActivity() {
                 bt.bondedDevices.forEach { device ->
                     val name = device.name ?: "(sin nombre)"
                     log("Vinculado: $name; tipo=${device.type}; posible OBD=${candidate(name)}")
+                    if (device.type != BluetoothDevice.DEVICE_TYPE_LE || candidate(name)) {
+                        // User explicitly selects the actual adapter, even if its name is unusual.
+                        bonded.addView(button("Probar ELM SPP: $name") {
+                            confirmElm(name, "SPP") { _ -> SppElmTransport(device) }
+                        })
+                        bonded.addView(button("SPP alternativo (sin autenticación): $name") {
+                            confirmElm(name, "SPP alternativo") { _ -> SppElmTransport(device, insecure = true) }
+                        })
+                    }
                 }
             }
         } catch (error: Exception) {
@@ -245,10 +273,71 @@ class ObdProbeActivity : AppCompatActivity() {
             val label = "#$number $name · ${result.rssi} dBm" + if (candidate(name)) " · posible OBD" else ""
             log("BLE $label; servicios anunciados=$services")
             // Selection stays explicit; neighboring Bluetooth devices are never connected automatically.
-            devices.addView(button("Probar GATT: $label") { connectGatt(device, name) })
+            devices.addView(button("Inspeccionar GATT: $label") { connectGatt(device, name) })
+            devices.addView(button("Probar ELM BLE: $label") {
+                confirmElm(name, "BLE") { emit -> BleElmTransport(applicationContext, device, emit) }
+            })
         } catch (error: Exception) {
             log("No se pudo leer anuncio BLE: ${error.javaClass.simpleName}")
         }
+    }
+
+    private fun confirmElm(name: String, kind: String, factory: ((String) -> Unit) -> ElmTransport) {
+        if (!active) return
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Prueba OBD-II por $kind")
+            .setMessage("Confirma que $name es tu adaptador OBD-II, el vehículo está estacionado y ninguna otra app está usando el adaptador. La prueba sólo lee datos.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Comenzar") { _, _ -> startElm(name, kind, factory) }
+            .show()
+    }
+
+    private fun startElm(name: String, kind: String, factory: ((String) -> Unit) -> ElmTransport) {
+        if (!active) return
+        stopAll(null)
+        // Keep the live report for one run; prior runs remain in Diagnostics log blocks.
+        lines.clear()
+        log("=== ELM / ${kind} / $name ===")
+        val token = generation
+        val emit: (String) -> Unit = { msg ->
+            handler.post { if (active && token == generation) log(msg) }
+        }
+        val transport = factory(emit)
+        elmTransport = transport
+        val worker = Thread({
+            try {
+                ElmSurvey.run(transport, emit)
+            } catch (error: Exception) {
+                emit("Prueba interrumpida: ${error.javaClass.simpleName}: ${error.message}")
+            } finally {
+                runCatching { transport.close() }
+                handler.post {
+                    if (active && token == generation) {
+                        elmTimeout?.let { handler.removeCallbacks(it) }
+                        elmTimeout = null
+                        elmTransport = null
+                        elmThread = null
+                        log("Conexión cerrada. Comparte el resultado OBD-II.")
+                    }
+                }
+            }
+        }, "bv-obd-survey")
+        elmThread = worker
+        elmTimeout = Runnable {
+            if (generation == token && elmThread != null) stopAll("Tiempo máximo de prueba alcanzado (180 s). Comparte resultados parciales.")
+        }.also { handler.postDelayed(it, 180_000L) }
+        worker.start()
+    }
+
+    private fun stopElm() {
+        elmTimeout?.let { handler.removeCallbacks(it) }
+        elmTimeout = null
+        val transport = elmTransport
+        elmTransport = null
+        val worker = elmThread
+        elmThread = null
+        worker?.interrupt()
+        runCatching { transport?.close() }
     }
 
     private fun stopScan() {
@@ -326,10 +415,11 @@ class ObdProbeActivity : AppCompatActivity() {
     }
 
     private fun stopAll(reason: String?) {
-        val hadWork = scan != null || gatt != null
+        val hadWork = scan != null || gatt != null || elmThread != null
         generation++
         stopScan()
         closeGatt()
+        stopElm()
         if (reason != null && (hadWork || active)) log(reason)
     }
 }

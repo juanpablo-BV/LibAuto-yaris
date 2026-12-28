@@ -27,6 +27,11 @@
             android:exported="false"
             android:screenOrientation="landscape" />
 
+        <activity
+            android:name=".RootInventoryActivity"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+
         <service
             android:name=".DiagnosticCaptureService"
             android:exported="false" />
