@@ -22,6 +22,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ObdProbeActivity"
+            android:exported="false"
+            android:screenOrientation="landscape" />
+
         <service
             android:name=".DiagnosticCaptureService"
             android:exported="false" />

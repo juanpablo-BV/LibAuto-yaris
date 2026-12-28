@@ -50,7 +50,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "BV Headunit Diagnostics v0.2"
+            text = "BV Headunit Diagnostics v0.3"
             textSize = 28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -59,7 +59,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title, matchWrap())
 
         val subtitle = TextView(this).apply {
-            text = "Automático • bloques de 10 min • audio • iluminación"
+            text = "Automático • bloques de 10 min • audio • iluminación • OBD-II"
             textSize = 16f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
@@ -113,6 +113,10 @@ class MainActivity : AppCompatActivity() {
         }, matchWrap())
         root.addView(makeButton("Marcar luces BAJAS") {
             markIllumination("LOW_BEAM", "Luces bajas")
+        }, matchWrap())
+
+        root.addView(makeButton("Diagnóstico OBD-II / Bluetooth") {
+            startActivity(Intent(this, ObdProbeActivity::class.java))
         }, matchWrap())
 
         root.addView(makeButton("Detener captura") {
