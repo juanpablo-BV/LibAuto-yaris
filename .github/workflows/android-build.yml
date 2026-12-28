@@ -6,7 +6,7 @@ on:
       - fix/video-recovery
       - yaris-v1
       - feature/libauto-illumination
-      - feature/bv-launcher-v01
+      - feature/bv-launcher-v02-stability
   workflow_dispatch:
 
 jobs:
@@ -78,12 +78,12 @@ jobs:
         if: steps.build_apk.outputs.exit_code == '0'
         run: |
           mkdir -p artifacts
-          find app/build/outputs/apk -type f -name "*.apk" -print -exec cp {} artifacts/BV-Launcher-v0.1.apk \;
+          find app/build/outputs/apk -type f -name "*.apk" -print -exec cp {} artifacts/BV-Launcher-v0.2.apk \;
 
       - name: Upload APK
         if: steps.build_apk.outputs.exit_code == '0'
         uses: actions/upload-artifact@v4
         with:
-          name: BV-Launcher-v0.1
-          path: artifacts/BV-Launcher-v0.1.apk
+          name: BV-Launcher-v0.2
+          path: artifacts/BV-Launcher-v0.2.apk
           if-no-files-found: error

@@ -235,10 +235,22 @@ class ProjectionService : Service() {
                 sendBroadcast(resultIntent)
             }
             Constants.ACTION_USB_MONITOR_START -> {
+                val alreadyMonitoring = usbMonitoring
                 usbMonitoring = true
                 ensureForeground("USB monitoring")
-                appendUsbLog("USB monitoring started")
-                usbController.startMonitoring()
+                if (alreadyMonitoring) {
+                    // Activity resume/home is a state refresh, not USB re-enumeration.
+                    broadcastUsbStatus(usbController.getSnapshot())
+                } else {
+                    appendUsbLog("USB monitoring started")
+                    usbController.startMonitoring()
+                }
+                val wireless = wirelessController.getSnapshot()
+                sendBroadcast(Intent(Constants.ACTION_WIRELESS_STATUS).apply {
+                    putExtra(Constants.EXTRA_STATUS, wireless.status)
+                    putExtra(Constants.EXTRA_WIRELESS_DETAILS, wireless.details)
+                    putExtra("bv_status_snapshot_only", true)
+                })
             }
             Constants.ACTION_USB_MONITOR_STOP -> {
                 appendUsbLog("USB monitoring stopped")

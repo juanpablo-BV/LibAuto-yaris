@@ -31,7 +31,8 @@ internal class BvLauncherUi(
     private val onCollapse: () -> Unit,
     private val onTechnical: () -> Unit,
     private val onExitTechnical: () -> Unit,
-    private val onExport: () -> Unit
+    private val onExport: () -> Unit,
+    private val onHome: () -> Unit
 ) {
     private enum class Page(val title: String) {
         HOME("Inicio"), SOUND("Sonido"), DATA("Auto Data"), APPS("Apps"), SETTINGS("Ajustes")
@@ -75,7 +76,7 @@ internal class BvLauncherUi(
         orientation = LinearLayout.VERTICAL
         setPadding(dp(22), dp(16), dp(22), dp(16))
     }
-    private val home = button("BV · Inicio") { select(Page.HOME) }
+    private val home = button("BV · Inicio") { select(Page.HOME); onHome() }
     private val connection = text("", 17f, bold = true)
     private val clock = text("", 17f, bold = true)
     private val expand = button("Expandir") { select(Page.HOME); onExpand() }
@@ -156,6 +157,7 @@ internal class BvLauncherUi(
     fun goBack(): Boolean {
         if (page == Page.HOME || full || technical) return false
         select(Page.HOME)
+        onHome()
         return true
     }
 

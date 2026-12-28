@@ -119,7 +119,9 @@ class MainActivity : AppCompatActivity() {
     private var projectionStarting = false
     private var projectionWindowFocusLost = false
     private var videoOverlayRecoveryToken = 0L
-    private var videoOverlayRestartTriggeredToken = -1L
+    private var videoRecoveryAttemptedToken = -1L
+    private var activityResumed = false
+    private var lastProjectionRefreshMs = -1_000L
     private var statusReceiverRegistered = false
     private var pendingProjectionCloseReason: String? = null
     private var lastLoggedProjectionUsbState: String? = null
@@ -405,6 +407,9 @@ class MainActivity : AppCompatActivity() {
                     val status = intent.getStringExtra(Constants.EXTRA_STATUS) ?: "unknown"
                     val details = intent.getStringExtra(Constants.EXTRA_WIRELESS_DETAILS) ?: status
                     wirelessStatusText.text = details
+                    // Historical bootstrap statuses are useful for display, but
+                    // must not reopen projection after a genuine disconnect.
+                    if (intent.getBooleanExtra("bv_status_snapshot_only", false)) return
                     if (status == "bluetooth_connected" ||
                         status == "wifi_info_requested" ||
                         status == "wifi_connection_status" ||
@@ -505,7 +510,8 @@ class MainActivity : AppCompatActivity() {
             onCollapse = { setBvFullscreen(false) },
             onTechnical = { openBvTechnicalSettings() },
             onExitTechnical = { closeBvTechnicalSettings() },
-            onExport = { quickExportLogcatButton.performClick() }
+            onExport = { quickExportLogcatButton.performClick() },
+            onHome = { refreshProjectionState("home") }
         )
         projectionContainer.addOnLayoutChangeListener { _, left, top, right, bottom,
             oldLeft, oldTop, oldRight, oldBottom ->
@@ -715,15 +721,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         LogFileHelper.appendEvent(this, "MainActivity", "onResume")
+        activityResumed = true
         bvLauncher.start()
         MicInputBridge.setPermissionGranted(hasMicrophonePermission())
-        updateWifiStatus()
         updateNetworkInfo()
         loadTargetInputs()
-        refreshUsbDeviceList()
-        ContextCompat.startForegroundService(this, Intent(this, ProjectionService::class.java).apply {
-            action = Constants.ACTION_USB_MONITOR_START
-        })
+        // Register before requesting state; the service may answer immediately.
         if (!statusReceiverRegistered) {
             registerReceiver(statusReceiver, IntentFilter().apply {
                 addAction(Constants.ACTION_USB_STATUS)
@@ -736,7 +739,40 @@ class MainActivity : AppCompatActivity() {
             })
             statusReceiverRegistered = true
         }
+        // Do not auto-select a USB device using stale Activity state.
+        refreshUsbDeviceList(allowAutoConnect = false)
+        updateWifiStatus()
+        refreshProjectionState("resume", force = true)
         reclaimSystemUi()
+        if (hasWindowFocus()) scheduleVideoRecovery()
+    }
+
+    private fun refreshProjectionState(reason: String, force: Boolean = false) {
+        if (!activityResumed) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastProjectionRefreshMs < 750L) return
+        lastProjectionRefreshMs = now
+        LogFileHelper.appendEvent(this, "BVLauncher", "projection state refresh reason=$reason")
+        ContextCompat.startForegroundService(this, Intent(this, ProjectionService::class.java).apply {
+            action = Constants.ACTION_USB_MONITOR_START
+        })
+    }
+
+    private fun markProjectionFocusLost() {
+        if (!projectionWindowFocusLost && projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
+            projectionWindowFocusLost = true
+            videoOverlayRecoveryToken += 1L
+            val released = AasdkNative.nativeSetVideoFocus(false)
+            LogFileHelper.appendEvent(this, "MainActivity", "videoOverlayFocus lost nativeUnfocused=$released")
+        }
+    }
+
+    private fun scheduleVideoRecovery() {
+        if (!activityResumed || !hasWindowFocus() || !projectionWindowFocusLost ||
+            projectionContainer.visibility != View.VISIBLE || !aasdkRunning || projectionStarting) return
+        projectionWindowFocusLost = false
+        val token = videoOverlayRecoveryToken
+        systemUiHandler.postDelayed({ resumeProjectionAfterOverlay(0, token) }, 250L)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -749,39 +785,18 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (!hasFocus) {
-            if (projectionVisible && aasdkRunning) {
-                projectionWindowFocusLost = true
-                videoOverlayRecoveryToken += 1L
-                val focusReleased = AasdkNative.nativeSetVideoFocus(false)
-                LogFileHelper.appendEvent(
-                    this,
-                    "MainActivity",
-                    "videoOverlayFocus lost nativeUnfocused=$focusReleased"
-                )
-            }
+            markProjectionFocusLost()
             return
         }
-
         reclaimSystemUi()
-        if (!projectionVisible) {
-            projectionWindowFocusLost = false
-            return
-        }
-
+        if (!projectionVisible) return
         updateVideoSurfaceLayout()
-
-        if (projectionWindowFocusLost && aasdkRunning) {
-            projectionWindowFocusLost = false
-            // Android Auto video focus owns the stream lifecycle. Tell the phone the
-            // HU was temporarily native while an MCU/system overlay was visible, then
-            // restore projected focus only after the Surface/decoder is ready.
-            systemUiHandler.postDelayed({
-                resumeProjectionAfterOverlay(0)
-            }, 250L)
-        }
+        scheduleVideoRecovery()
     }
 
     override fun onPause() {
+        activityResumed = false
+        markProjectionFocusLost()
         super.onPause()
         LogFileHelper.appendEvent(this, "MainActivity", "onPause")
         bvLauncher.stop()
@@ -801,7 +816,9 @@ class MainActivity : AppCompatActivity() {
         LogFileHelper.appendEvent(this, "MainActivity", "onDestroy")
         if (::bvLauncher.isInitialized) bvLauncher.stop()
         CarSensorBridge.stop()
-        systemUiHandler.removeCallbacks(delayedSystemUiHide)
+        systemUiHandler.removeCallbacksAndMessages(null)
+        projectionCloseHandler.removeCallbacksAndMessages(null)
+        clearPendingTouchMove()
         videoSink.stop()
         audioSink.stop()
         AaProjectionSink.release()
@@ -1025,7 +1042,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshUsbDeviceList() {
+    private fun refreshUsbDeviceList(allowAutoConnect: Boolean = true) {
         val manager = getSystemService(Context.USB_SERVICE) as UsbManager
         val devices = manager.deviceList.values.sortedWith(
             compareBy<UsbDevice> { it.vendorId }.thenBy { it.productId }.thenBy { it.deviceName }
@@ -1045,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
         for (device in devices) {
             usbDeviceList.addView(createUsbDeviceRow(device, manager.hasPermission(device)))
         }
-        maybeAutoConnectSingleDevice(devices)
+        if (allowAutoConnect) maybeAutoConnectSingleDevice(devices)
     }
 
     private fun maybeAutoConnectSingleDevice(devices: List<UsbDevice>) {
@@ -1261,6 +1278,7 @@ class MainActivity : AppCompatActivity() {
         bvLauncher.showHome()
         renderBvLauncher()
         LogFileHelper.appendEvent(this, "BVLauncher", "projection fullscreen=" + fullscreen)
+        refreshProjectionState("fullscreen")
     }
 
     private fun showProjectionScreen() {
@@ -1286,6 +1304,8 @@ class MainActivity : AppCompatActivity() {
         }
         cancelPendingProjectionClose()
         LogFileHelper.appendEvent(this, "MainActivity", "showLauncherScreen")
+        videoOverlayRecoveryToken += 1L
+        projectionWindowFocusLost = false
         aasdkRunning = false
         projectionStarting = false
         touchActive = false
@@ -1333,6 +1353,7 @@ class MainActivity : AppCompatActivity() {
                 aasdkRunning = true
                 showProjectionScreen()
                 projectionStatus.visibility = View.GONE
+                scheduleVideoRecovery()
             }
             "READY_FOR_AA",
             "PRE_AA",
@@ -1874,79 +1895,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resumeProjectionAfterOverlay(attempt: Int) {
-        if (projectionContainer.visibility != View.VISIBLE || !aasdkRunning) {
-            return
-        }
+    private fun canRecoverVideo(token: Long): Boolean =
+        activityResumed && hasWindowFocus() && token == videoOverlayRecoveryToken &&
+            projectionContainer.visibility == View.VISIBLE && aasdkRunning && !projectionStarting
 
+    private fun resumeProjectionAfterOverlay(attempt: Int, token: Long) {
+        if (!canRecoverVideo(token)) return
         updateVideoSurfaceLayout()
-        val rendererReady = AaProjectionSink.ensureVideoRendererReady()
-        if (rendererReady) {
-            val recoveryToken = videoOverlayRecoveryToken
-            val renderedBaseline = AaProjectionSink.renderedVideoFrames()
+        if (AaProjectionSink.ensureVideoRendererReady()) {
+            val renderedBaseline = AaProjectionSink.renderedVideoFramesLifetime()
+            val receivedBaseline = AaProjectionSink.receivedVideoPackets()
             val focusRestored = AasdkNative.nativeSetVideoFocus(true)
-            LogFileHelper.appendEvent(
-                this,
-                "MainActivity",
-                "videoOverlayResume attempt=$attempt rendererReady=true nativeFocused=$focusRestored " +
-                    "token=$recoveryToken renderedBaseline=$renderedBaseline"
-            )
+            LogFileHelper.appendEvent(this, "MainActivity",
+                "videoOverlayResume attempt=$attempt nativeFocused=$focusRestored token=$token")
             systemUiHandler.postDelayed({
-                if (videoOverlayRecoveryToken != recoveryToken ||
-                    projectionContainer.visibility != View.VISIBLE ||
-                    !aasdkRunning ||
-                    !window.decorView.hasWindowFocus()
-                ) {
-                    return@postDelayed
-                }
-
-                val renderedNow = AaProjectionSink.renderedVideoFrames()
-                val progressed = renderedNow > renderedBaseline
-                LogFileHelper.appendEvent(
-                    this,
-                    "MainActivity",
-                    "videoOverlayWatchdog token=$recoveryToken baseline=$renderedBaseline " +
-                        "renderedNow=$renderedNow progressed=$progressed"
-                )
-                if (!progressed && videoOverlayRestartTriggeredToken != recoveryToken) {
-                    videoOverlayRestartTriggeredToken = recoveryToken
-                    LogFileHelper.appendEvent(
-                        this,
-                        "MainActivity",
-                        "videoOverlayWatchdog restarting AA session token=$recoveryToken"
-                    )
-                    ContextCompat.startForegroundService(
-                        this,
-                        Intent(this, ProjectionService::class.java).apply {
-                            action = Constants.ACTION_USB_AA_RESTART
-                        }
-                    )
+                if (!canRecoverVideo(token)) return@postDelayed
+                val rendered = AaProjectionSink.renderedVideoFramesLifetime() > renderedBaseline
+                val receiving = AaProjectionSink.receivedVideoPackets() > receivedBaseline
+                LogFileHelper.appendEvent(this, "MainActivity",
+                    "videoOverlayWatchdog token=$token rendered=$rendered receiving=$receiving")
+                // A static view or an idle phone is not evidence of a transport failure.
+                // Recover only the decoder when packets arrive but output is stalled.
+                if (receiving && !rendered && videoRecoveryAttemptedToken != token) {
+                    videoRecoveryAttemptedToken = token
+                    val recovered = AaProjectionSink.recoverVideoRenderer()
+                    val focus = AasdkNative.nativeSetVideoFocus(true)
+                    LogFileHelper.appendEvent(this, "MainActivity",
+                        "videoOverlayWatchdog decoderOnly=$recovered focus=$focus token=$token")
                 }
             }, 3000L)
             return
         }
-
-        LogFileHelper.appendEvent(
-            this,
-            "MainActivity",
-            "videoOverlayResume attempt=$attempt rendererReady=false"
-        )
-
         if (attempt < 4) {
-            systemUiHandler.postDelayed({
-                resumeProjectionAfterOverlay(attempt + 1)
-            }, 250L)
-        } else {
-            LogFileHelper.appendEvent(
-                this,
-                "MainActivity",
-                "videoOverlayResume renderer unavailable; falling back to SurfaceView replacement"
-            )
-            recreateProjectionSurface()
+            systemUiHandler.postDelayed({ resumeProjectionAfterOverlay(attempt + 1, token) }, 250L)
+        } else if (videoRecoveryAttemptedToken != token) {
+            videoRecoveryAttemptedToken = token
+            LogFileHelper.appendEvent(this, "MainActivity",
+                "videoOverlayResume renderer unavailable; replacing surface only")
+            recreateProjectionSurface(token)
         }
     }
 
-    private fun recreateProjectionSurface() {
+    private fun recreateProjectionSurface(token: Long) {
+        if (!canRecoverVideo(token)) return
         LogFileHelper.appendEvent(this, "MainActivity", "videoSurfaceRecovery begin")
         clearPendingTouchMove()
         touchActive = false
@@ -1973,6 +1964,7 @@ class MainActivity : AppCompatActivity() {
         configureProjectionTouch()
 
         videoSurface.post {
+            if (!canRecoverVideo(token)) return@post
             updateVideoSurfaceLayout()
             val focusRequested = AasdkNative.nativeSetVideoFocus(true)
             LogFileHelper.appendEvent(
@@ -1985,7 +1977,7 @@ class MainActivity : AppCompatActivity() {
         // Some K2401 builds need one extra focus assertion after SurfaceFlinger
         // has attached the replacement SurfaceView.
         systemUiHandler.postDelayed({
-            if (projectionContainer.visibility == View.VISIBLE && aasdkRunning) {
+            if (canRecoverVideo(token)) {
                 val focusRequested = AasdkNative.nativeSetVideoFocus(true)
                 LogFileHelper.appendEvent(
                     this,

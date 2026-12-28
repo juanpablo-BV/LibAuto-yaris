@@ -48,6 +48,9 @@ object AaProjectionSink : SurfaceHolder.Callback {
     private var videoQueuedFrames = 0L
     private var videoInputMisses = 0L
     private var videoRenderedFrames = 0L
+    // Lifetime counter: not reset when the MediaCodec or surface is replaced.
+    private val videoReceivedPackets = java.util.concurrent.atomic.AtomicLong(0L)
+    private val videoRenderedLifetime = java.util.concurrent.atomic.AtomicLong(0L)
     private var videoMaxQueueDepth = 0
     private var videoMaxInputWaitMs = 0L
     private var lastVideoConfig: ByteArray? = null
@@ -178,8 +181,12 @@ object AaProjectionSink : SurfaceHolder.Callback {
         }
     }
 
+    fun receivedVideoPackets(): Long = videoReceivedPackets.get()
+    fun renderedVideoFramesLifetime(): Long = videoRenderedLifetime.get()
+
     @JvmStatic
     fun nativePushVideo(data: ByteArray, ptsUs: Long) {
+        if (data.isNotEmpty()) videoReceivedPackets.incrementAndGet()
         val isIdr = isIdrFrame(data)
         val isConfig = isAvcConfigFrame(data)
         val flags = if (isConfig && !isIdr) MediaCodec.BUFFER_FLAG_CODEC_CONFIG else 0
@@ -395,6 +402,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
                             }
                             codec.releaseOutputBuffer(outputIndex, true)
                             videoRenderedFrames += 1
+                            videoRenderedLifetime.incrementAndGet()
                         }
                     }
                 }
@@ -640,6 +648,7 @@ object AaProjectionSink : SurfaceHolder.Callback {
                 in 0..Int.MAX_VALUE -> {
                     codec.releaseOutputBuffer(outputIndex, true)
                     videoRenderedFrames += 1
+                    videoRenderedLifetime.incrementAndGet()
                 }
             }
         }
