@@ -7,6 +7,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.view.WindowManager
+import android.widget.CheckBox
+import android.widget.EditText
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
@@ -55,6 +59,7 @@ internal class BvLauncherUi(
     private var running = false
     private val ticker = Handler(Looper.getMainLooper())
     private val prefs = activity.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
+    private val fuelLog = FuelLog(activity)
     val headerHeight = dp(58)
 
     private val chromeCards = mutableListOf<View>()
@@ -90,9 +95,9 @@ internal class BvLauncherUi(
         textSize = 26f
         contentDescription = "Abrir aplicaciones"
     }
-    private val reset = button("Reset\ntanque") {}.apply {
-        isEnabled = false
-        contentDescription = "Reiniciar promedio del tanque: pendiente de integración OBD"
+    private val fuelAverageValue = chromeLabel("—", 29f, true)
+    private val reset = button("Cargar\ntanque") { showRefuelDialog() }.apply {
+        contentDescription = "Registrar carga de combustible"
         textSize = 12f
     }
     private val tick = object : Runnable {
@@ -135,14 +140,23 @@ internal class BvLauncherUi(
         side.addView(media, weightedColumn(0.61f))
 
         fuel.addView(metric("R. inst.", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
-        fuel.addView(metric("R. tanque", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
+        fuel.addView(metric("R. prom.", "—", "km/l", valueView = fuelAverageValue), weightedColumn(1f).apply { bottomMargin = dp(4) })
         fuel.addView(reset, weightedColumn(0.8f))
 
         // These slots stay explicitly unavailable until the OBD survey establishes support.
         listOf(Triple("REF", "—", "°C"), Triple("TRANS", "—", "°C"),
-            Triple("VOLT", "—", "V"), Triple("RPM", "—", "rpm"), Triple("CARGA", "—", "%"))
+            Triple("VOLT", "—", "V"), Triple("DTC", "—", "códigos"), Triple("ACEITE", "—", "°C"))
             .forEach { (label, value, unit) ->
-                footer.addView(metric(label, value, unit, compact = true), weightedRow(1f).apply { marginEnd = dp(4) })
+                val indicator = metric(label, value, unit, compact = true).apply {
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "$label. Abrir Diagnostics OBD-II"
+                    setOnClickListener { openObd() }
+                    val selectable = android.util.TypedValue()
+                    if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, selectable, true) &&
+                        selectable.resourceId != 0) foreground = activity.getDrawable(selectable.resourceId)
+                }
+                footer.addView(indicator, weightedRow(1f).apply { marginEnd = dp(4) })
             }
         val dspCard = column(Gravity.CENTER).apply { setPadding(dp(4), dp(3), dp(4), dp(3)) }
         chromeCards.add(dspCard)
@@ -172,6 +186,7 @@ internal class BvLauncherUi(
         root.addView(technicalBack, FrameLayout.LayoutParams(dp(130), dp(46), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(6)
         })
+        refreshFuel()
         render(false, false, false, false)
     }
 
@@ -284,6 +299,23 @@ internal class BvLauncherUi(
                 addText("Datos del vehículo", 21f, true)
                 dataStatus = addText("", 15f)
                 addText("Telemetría OBD-II pendiente de validación.", 13f)
+                addAction("Abrir Diagnostics OBD-II") { openObd() }
+                addText("Registro de combustible", 16f, true)
+                addAction("Registrar carga") { showRefuelDialog() }
+                addAction("Exportar historial (CSV)") { shareFuelHistory() }
+                val entries = runCatching { fuelLog.entries() }.getOrNull()
+                if (entries == null) addText("No se pudo leer el historial. No se sobrescribirá.", 13f)
+                else if (entries.isEmpty()) addText("Sin cargas registradas", 13f)
+                else {
+                    addText("${entries.size} cargas · últimas cinco:", 13f)
+                    entries.takeLast(5).reversed().forEach {
+                        val date = DateFormat.getDateFormat(activity).format(Date(it.timeMs))
+                        addText("$date · ${"%.2f".format(Locale.US, it.liters)} L · " +
+                            "${"%.2f".format(Locale.US, it.costCents / 100.0)} MXN · ${it.odometerKm} km" +
+                            (if (it.fullTank) " · lleno" else " · parcial"), 13f)
+                    }
+                }
+                addText("El promedio mostrado es el último intervalo entre dos llenados completos.", 12f)
             }
             Page.APPS -> {
                 addText("Aplicaciones", 21f, true)
@@ -356,12 +388,78 @@ internal class BvLauncherUi(
             "\nAndroid Auto: " + (if (starting) "Conectando" else if (projection) "Activo" else "Desconectado")
     }
 
-    private fun metric(label: String, value: String, unit: String, compact: Boolean = false): LinearLayout {
+    private fun refreshFuel() {
+        val average = runCatching { FuelStatistics.lastCompleteAverage(fuelLog.entries()) }.getOrNull()
+        fuelAverageValue.text = average?.let { "%.1f".format(Locale.US, it) } ?: "—"
+    }
+
+    private fun showRefuelDialog() {
+        val existing = runCatching { fuelLog.entries() }.getOrElse {
+            Toast.makeText(activity, "No se pudo leer el historial; no se modificará.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val content = column(Gravity.TOP).apply { setPadding(dp(20), dp(5), dp(20), dp(8)) }
+        fun field(label: String, hintText: String, decimal: Boolean): EditText {
+            content.addView(TextView(activity).apply { text = label; textSize = 14f })
+            return EditText(activity).apply {
+                hint = hintText
+                setSingleLine(true)
+                inputType = InputType.TYPE_CLASS_NUMBER or (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)
+                textSize = 21f
+                content.addView(this, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        val liters = field("Litros cargados", "0.00 L", true)
+        val amount = field("Importe pagado (MXN)", "0.00", true)
+        val km = field("Kilometraje total del auto", existing.lastOrNull()?.let { "Último: ${it.odometerKm} km" } ?: "km", false)
+        val full = CheckBox(activity).apply { text = "Tanque lleno"; isChecked = true }
+        content.addView(full)
+        val form = ScrollView(activity).apply { addView(content) }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(activity)
+            .setTitle("Registrar carga de combustible")
+            .setView(form)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                try {
+                    val entry = FuelStatistics.parse(liters.text.toString(), amount.text.toString(), km.text.toString(),
+                        full.isChecked, System.currentTimeMillis())
+                    fuelLog.add(entry)
+                    refreshFuel()
+                    lastPanelKey = null
+                    renderCurrent()
+                    Toast.makeText(activity, "Carga registrada", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                } catch (error: Exception) {
+                    Toast.makeText(activity, error.message ?: "No se pudo guardar.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun shareFuelHistory() {
+        runCatching {
+            val csv = fuelLog.csv()
+            activity.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/csv"
+                putExtra(Intent.EXTRA_TEXT, csv)
+            }, "Exportar cargas de combustible"))
+        }.onFailure { Toast.makeText(activity, "No se pudo exportar el historial", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun openObd() = openPackage("com.bv.headunit.diagnostics")
+
+    private fun metric(label: String, value: String, unit: String, compact: Boolean = false,
+                       valueView: TextView? = null): LinearLayout {
         return column(Gravity.CENTER).apply {
             chromeCards.add(this)
             setPadding(dp(2), dp(2), dp(2), dp(2))
             addView(chromeLabel(label, if (compact) 10f else 13f, false), weightedColumn(0.8f))
-            addView(chromeLabel(value, if (compact) 24f else 29f, true), weightedColumn(1.4f))
+            addView(valueView ?: chromeLabel(value, if (compact) 24f else 29f, true), weightedColumn(1.4f))
             addView(chromeLabel(unit, if (compact) 10f else 12f, false), weightedColumn(0.7f))
         }
     }
