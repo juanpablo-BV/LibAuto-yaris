@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class ProjectionService : Service() {
     private lateinit var sessionController: SessionController
+    @Volatile private var negotiatedResolution: ProjectionResolutionOption? = null
     private lateinit var transportController: TransportTestController
     private lateinit var usbController: UsbIoController
     private lateinit var wirelessController: WirelessAaController
@@ -182,6 +183,12 @@ class ProjectionService : Service() {
                 appendUsbLog("Wireless AA start requested")
                 CarSensorBridge.start()
                 applyProjectionResolutionSetting()
+                sendBroadcast(Intent(Constants.ACTION_WIRELESS_STATUS).apply {
+                    putExtra(Constants.EXTRA_STATUS, "starting")
+                    putExtra(Constants.EXTRA_WIRELESS_DETAILS, "Configurando Android Auto")
+                    putExtra("bv_status_snapshot_only", true)
+                    addProjectionGeometry(this)
+                })
                 val ok = wirelessController.start(Constants.DEFAULT_WIRELESS_AA_PORT)
                 appendUsbLog("Wireless AA start result: $ok")
             }
@@ -250,6 +257,7 @@ class ProjectionService : Service() {
                     putExtra(Constants.EXTRA_STATUS, wireless.status)
                     putExtra(Constants.EXTRA_WIRELESS_DETAILS, wireless.details)
                     putExtra("bv_status_snapshot_only", true)
+                    addProjectionGeometry(this)
                 })
             }
             Constants.ACTION_USB_MONITOR_STOP -> {
@@ -378,6 +386,16 @@ class ProjectionService : Service() {
         sendBroadcast(intent)
     }
 
+    private fun addProjectionGeometry(intent: Intent) {
+        val config = negotiatedResolution ?: return
+        intent.putExtra(Constants.EXTRA_PROJECTION_ACTIVE_WIDTH, config.width)
+        intent.putExtra(Constants.EXTRA_PROJECTION_ACTIVE_HEIGHT, config.height)
+        intent.putExtra(Constants.EXTRA_PROJECTION_FRAME_WIDTH, config.frameWidth)
+        intent.putExtra(Constants.EXTRA_PROJECTION_FRAME_HEIGHT, config.frameHeight)
+        intent.putExtra(Constants.EXTRA_PROJECTION_MARGIN_WIDTH, config.marginWidth)
+        intent.putExtra(Constants.EXTRA_PROJECTION_MARGIN_HEIGHT, config.marginHeight)
+    }
+
     private fun broadcastUsbStatus(snapshot: UsbIoController.UsbStatusSnapshot) {
         val intent = Intent(Constants.ACTION_USB_STATUS)
         intent.putExtra(Constants.EXTRA_USB_DEVICES, snapshot.devicesSummary)
@@ -394,6 +412,7 @@ class ProjectionService : Service() {
         intent.putExtra(Constants.EXTRA_USB_BYTES_IN, snapshot.bytesIn)
         intent.putExtra(Constants.EXTRA_USB_BYTES_OUT, snapshot.bytesOut)
         intent.putExtra(Constants.EXTRA_USB_LAST_ERROR, snapshot.lastError)
+        addProjectionGeometry(intent)
         sendBroadcast(intent)
     }
 
@@ -581,9 +600,10 @@ class ProjectionService : Service() {
             }
             return
         }
-        usbController.markAaStarting()
         CarSensorBridge.start()
         applyProjectionResolutionSetting()
+        // Publish the negotiated geometry together with STARTING_AA, not the previous session's.
+        usbController.markAaStarting()
         val ok = AasdkNative.nativeStartAaOverUsb()
         appendUsbLog("AA native start result: $ok")
         LogFileHelper.appendEvent(this, "ProjectionService", "AA native start result=$ok")
@@ -607,9 +627,11 @@ class ProjectionService : Service() {
         val prefs = getSharedPreferences(Constants.PROJECTION_PREFS, MODE_PRIVATE)
         val key = prefs.getString(Constants.PROJECTION_RESOLUTION, Constants.DEFAULT_PROJECTION_RESOLUTION)
         val useNativeAspect = prefs.getBoolean(Constants.PROJECTION_NATIVE_ASPECT, false)
+        val useDashboardAspect = prefs.getBoolean(Constants.PROJECTION_DASHBOARD_ASPECT, true)
         val fps = prefs.getInt(Constants.PROJECTION_FPS, Constants.DEFAULT_PROJECTION_FPS)
             .let { if (it == 30 || it == 60) it else Constants.DEFAULT_PROJECTION_FPS }
-        val resolution = ProjectionResolutionOptions.resolve(this, key, useNativeAspect)
+        val resolution = ProjectionResolutionOptions.resolve(this, key, useNativeAspect, useDashboardAspect)
+        negotiatedResolution = resolution
         AasdkNative.nativeSetVideoResolution(
             resolution.width,
             resolution.height,

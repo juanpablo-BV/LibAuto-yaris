@@ -63,6 +63,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var projectionResolutionGroup: RadioGroup
     private lateinit var projectionFpsGroup: RadioGroup
     private lateinit var projectionNativeAspectCheckbox: CheckBox
+    private lateinit var projectionDashboardAspectCheckbox: CheckBox
+    private var fixedHolderSurface: SurfaceView? = null
+    private var fixedHolderWidth = 0
+    private var fixedHolderHeight = 0
     private lateinit var autoConnectCheckbox: CheckBox
     private lateinit var mediaKeySettingsButton: ImageButton
     private lateinit var mediaKeyMappingSummary: TextView
@@ -328,6 +332,7 @@ class MainActivity : AppCompatActivity() {
                     usbCountersText.text = "${getString(R.string.usb_bytes_in)}: $bytesIn  " +
                         "${getString(R.string.usb_bytes_out)}: $bytesOut"
                     usbSendTestButton.isEnabled = false
+                    adoptNegotiatedGeometry(intent)
                     handleProjectionUsbState(state, error)
                     usbStartAaButton.isEnabled = state == "READY_FOR_AA" && ready && !aasdkRunning
                     usbEnableAoapButton.isEnabled = state == "PRE_AA"
@@ -407,6 +412,7 @@ class MainActivity : AppCompatActivity() {
                     val status = intent.getStringExtra(Constants.EXTRA_STATUS) ?: "unknown"
                     val details = intent.getStringExtra(Constants.EXTRA_WIRELESS_DETAILS) ?: status
                     wirelessStatusText.text = details
+                    adoptNegotiatedGeometry(intent)
                     // Historical bootstrap statuses are useful for display, but
                     // must not reopen projection after a genuine disconnect.
                     if (intent.getBooleanExtra("bv_status_snapshot_only", false)) return
@@ -443,6 +449,7 @@ class MainActivity : AppCompatActivity() {
         projectionResolutionGroup = findViewById(R.id.projection_resolution_group)
         projectionFpsGroup = findViewById(R.id.projection_fps_group)
         projectionNativeAspectCheckbox = findViewById(R.id.projection_native_aspect_checkbox)
+        projectionDashboardAspectCheckbox = findViewById(R.id.projection_dashboard_aspect_checkbox)
         autoConnectCheckbox = findViewById(R.id.autoconnect_checkbox)
         mediaKeySettingsButton = findViewById(R.id.media_key_settings_button)
         quickExportLogcatButton = findViewById(R.id.quick_export_logcat_button)
@@ -511,8 +518,22 @@ class MainActivity : AppCompatActivity() {
             onTechnical = { openBvTechnicalSettings() },
             onExitTechnical = { closeBvTechnicalSettings() },
             onExport = { quickExportLogcatButton.performClick() },
-            onHome = { refreshProjectionState("home") }
+            onHome = { refreshProjectionState("home") },
+            onGeometryChanged = {
+                renderBvLauncher()
+                // UI layout is live. Negotiated AA geometry remains locked until reconnect.
+                if (!aasdkRunning && !projectionStarting && projectionContainer.visibility != View.VISIBLE) {
+                    applyProjectionResolution(selectedProjectionResolution())
+                }
+            },
+            onPrevious = { sendDashboardMedia(AA_KEYCODE_MEDIA_PREVIOUS) },
+            onPlayPause = { sendDashboardMedia(AA_KEYCODE_MEDIA_PLAY_PAUSE) },
+            onNext = { sendDashboardMedia(AA_KEYCODE_MEDIA_NEXT) }
         )
+        findViewById<FrameLayout>(R.id.root).addOnLayoutChangeListener { _, left, top, right, bottom,
+            oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) renderBvLauncher()
+        }
         projectionContainer.addOnLayoutChangeListener { _, left, top, right, bottom,
             oldLeft, oldTop, oldRight, oldBottom ->
             if (projectionContainer.visibility == View.VISIBLE &&
@@ -892,7 +913,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun configureProjectionResolutionPicker() {
         val selected = selectedProjectionResolution()
+        projectionDashboardAspectCheckbox.isChecked = useDashboardProjectionAspect()
         projectionNativeAspectCheckbox.isChecked = useNativeProjectionAspect()
+        projectionNativeAspectCheckbox.isEnabled = !useDashboardProjectionAspect()
         projectionResolutionGroup.check(selected.radioId)
         applyProjectionResolution(selected)
         projectionFpsGroup.check(radioIdForProjectionFps(selectedProjectionFps()))
@@ -909,6 +932,11 @@ class MainActivity : AppCompatActivity() {
             projectionPrefs.edit()
                 .putBoolean(Constants.PROJECTION_NATIVE_ASPECT, isChecked)
                 .apply()
+            applyProjectionResolution(selectedProjectionResolution())
+        }
+        projectionDashboardAspectCheckbox.setOnCheckedChangeListener { _, isChecked ->
+            projectionPrefs.edit().putBoolean(Constants.PROJECTION_DASHBOARD_ASPECT, isChecked).apply()
+            projectionNativeAspectCheckbox.isEnabled = !isChecked
             applyProjectionResolution(selectedProjectionResolution())
         }
         projectionFpsGroup.setOnCheckedChangeListener { _, checkedId ->
@@ -937,6 +965,9 @@ class MainActivity : AppCompatActivity() {
     private fun useNativeProjectionAspect(): Boolean {
         return projectionPrefs.getBoolean(Constants.PROJECTION_NATIVE_ASPECT, false)
     }
+
+    private fun useDashboardProjectionAspect(): Boolean =
+        projectionPrefs.getBoolean(Constants.PROJECTION_DASHBOARD_ASPECT, true)
 
     private fun selectedProjectionFps(): Int {
         val fps = projectionPrefs.getInt(Constants.PROJECTION_FPS, Constants.DEFAULT_PROJECTION_FPS)
@@ -971,73 +1002,70 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyProjectionResolution(resolution: ProjectionResolution) {
-        val resolved = ProjectionResolutionOptions.resolve(this, resolution.key, useNativeProjectionAspect())
-        projectionVideoWidth = resolved.width
-        projectionVideoHeight = resolved.height
-        projectionFrameWidth = resolved.frameWidth
-        projectionFrameHeight = resolved.frameHeight
-        projectionMarginWidth = resolved.marginWidth
-        projectionMarginHeight = resolved.marginHeight
-        AasdkNative.nativeSetVideoResolution(
-            resolved.width,
-            resolved.height,
-            resolved.frameWidth,
-            resolved.frameHeight,
-            resolved.marginWidth,
-            resolved.marginHeight,
-            resolved.nativeCode
-        )
+        // This is a local preview only. ProjectionService owns the negotiated
+        // native video settings and announces the exact active frame on session status.
+        val resolved = ProjectionResolutionOptions.resolve(this, resolution.key,
+            useNativeProjectionAspect(), useDashboardProjectionAspect())
+        setProjectionGeometry(resolved.width, resolved.height, resolved.frameWidth, resolved.frameHeight,
+            resolved.marginWidth, resolved.marginHeight)
+    }
+
+    private fun setProjectionGeometry(width: Int, height: Int, frameWidth: Int, frameHeight: Int,
+                                      marginWidth: Int, marginHeight: Int) {
+        if (minOf(width, height, frameWidth, frameHeight) <= 0 || marginWidth < 0 || marginHeight < 0 ||
+            width + marginWidth != frameWidth || height + marginHeight != frameHeight) return
+        if (projectionVideoWidth == width && projectionVideoHeight == height &&
+            projectionFrameWidth == frameWidth && projectionFrameHeight == frameHeight &&
+            projectionMarginWidth == marginWidth && projectionMarginHeight == marginHeight) return
+        projectionVideoWidth = width
+        projectionVideoHeight = height
+        projectionFrameWidth = frameWidth
+        projectionFrameHeight = frameHeight
+        projectionMarginWidth = marginWidth
+        projectionMarginHeight = marginHeight
         updateVideoSurfaceLayout()
+    }
+
+    private fun adoptNegotiatedGeometry(intent: Intent) {
+        val width = intent.getIntExtra(Constants.EXTRA_PROJECTION_ACTIVE_WIDTH, 0)
+        val height = intent.getIntExtra(Constants.EXTRA_PROJECTION_ACTIVE_HEIGHT, 0)
+        setProjectionGeometry(width, height,
+            intent.getIntExtra(Constants.EXTRA_PROJECTION_FRAME_WIDTH, 0),
+            intent.getIntExtra(Constants.EXTRA_PROJECTION_FRAME_HEIGHT, 0),
+            intent.getIntExtra(Constants.EXTRA_PROJECTION_MARGIN_WIDTH, 0),
+            intent.getIntExtra(Constants.EXTRA_PROJECTION_MARGIN_HEIGHT, 0))
     }
 
     private fun updateVideoSurfaceLayout() {
         projectionContainer.post {
             val containerWidth = projectionContainer.width
             val containerHeight = projectionContainer.height
-            if (containerWidth <= 0 || containerHeight <= 0 ||
-                projectionVideoWidth <= 0 || projectionVideoHeight <= 0 ||
-                projectionFrameWidth <= 0 || projectionFrameHeight <= 0) {
-                return@post
-            }
-            val videoAspect = projectionVideoWidth.toFloat() / projectionVideoHeight.toFloat()
-            val containerAspect = containerWidth.toFloat() / containerHeight.toFloat()
-            val (viewportWidth, viewportHeight) = if (containerAspect > videoAspect) {
-                val height = containerHeight
-                (height * videoAspect).roundToInt().coerceAtLeast(1) to height
-            } else {
-                val width = containerWidth
-                width to (width / videoAspect).roundToInt().coerceAtLeast(1)
-            }
-            videoViewport.layoutParams = FrameLayout.LayoutParams(
-                viewportWidth,
-                viewportHeight,
-                Gravity.CENTER
-            )
-            val surfaceWidth = ((viewportWidth.toFloat() * projectionFrameWidth.toFloat()) /
-                projectionVideoWidth.toFloat()).roundToInt().coerceAtLeast(1)
-            val surfaceHeight = ((viewportHeight.toFloat() * projectionFrameHeight.toFloat()) /
-                projectionVideoHeight.toFloat()).roundToInt().coerceAtLeast(1)
-            val surfaceLeftMargin = -((surfaceWidth.toFloat() * (projectionMarginWidth.toFloat() / 2f)) /
-                projectionFrameWidth.toFloat()).roundToInt()
-            val surfaceTopMargin = -((surfaceHeight.toFloat() * (projectionMarginHeight.toFloat() / 2f)) /
-                projectionFrameHeight.toFloat()).roundToInt()
-            videoSurface.layoutParams = FrameLayout.LayoutParams(
-                surfaceWidth,
-                surfaceHeight,
-                Gravity.TOP or Gravity.START
-            ).apply {
-                leftMargin = surfaceLeftMargin
-                topMargin = surfaceTopMargin
-            }
-            projectionStatus.bringToFront()
-            videoSurface.holder.setFixedSize(projectionFrameWidth, projectionFrameHeight)
-            val signature = "container=${containerWidth}x$containerHeight viewport=${viewportWidth}x$viewportHeight " +
-                "surface=${surfaceWidth}x$surfaceHeight offset=${surfaceLeftMargin}x$surfaceTopMargin " +
+            if (containerWidth <= 0 || containerHeight <= 0) return@post
+            val fit = DashboardGeometry.fitVideo(containerWidth, containerHeight,
+                projectionVideoWidth, projectionVideoHeight, projectionFrameWidth, projectionFrameHeight,
+                projectionMarginWidth, projectionMarginHeight)
+            val signature = "container=${containerWidth}x$containerHeight viewport=${fit.viewportWidth}x${fit.viewportHeight} " +
+                "surface=${fit.surfaceWidth}x${fit.surfaceHeight} offset=${fit.surfaceLeft}x${fit.surfaceTop} " +
                 "holder=${projectionFrameWidth}x$projectionFrameHeight active=${projectionVideoWidth}x$projectionVideoHeight " +
                 "margins=${projectionMarginWidth}x$projectionMarginHeight"
-            if (signature != lastVideoLayoutSignature) {
+            val newHolder = fixedHolderSurface !== videoSurface
+            if (signature != lastVideoLayoutSignature || newHolder) {
+                videoViewport.layoutParams = FrameLayout.LayoutParams(fit.viewportWidth, fit.viewportHeight, Gravity.CENTER)
+                videoSurface.layoutParams = FrameLayout.LayoutParams(fit.surfaceWidth, fit.surfaceHeight,
+                    Gravity.TOP or Gravity.LEFT).apply {
+                    leftMargin = fit.surfaceLeft
+                    topMargin = fit.surfaceTop
+                }
+                projectionStatus.bringToFront()
                 lastVideoLayoutSignature = signature
                 AasdkNative.nativeReportProjectionStats("video surface layout $signature")
+            }
+            // A visual resize cannot replace or renegotiate the decoder's surface buffer.
+            if (newHolder || fixedHolderWidth != projectionFrameWidth || fixedHolderHeight != projectionFrameHeight) {
+                videoSurface.holder.setFixedSize(projectionFrameWidth, projectionFrameHeight)
+                fixedHolderSurface = videoSurface
+                fixedHolderWidth = projectionFrameWidth
+                fixedHolderHeight = projectionFrameHeight
             }
         }
     }
@@ -1240,13 +1268,19 @@ class MainActivity : AppCompatActivity() {
             launcherContainer.layoutParams = technicalParams
         }
 
+        val map = bvLauncher.geometry().map
+        val desiredWidth = if (bvFullscreen) android.view.ViewGroup.LayoutParams.MATCH_PARENT else map.width
+        val desiredHeight = if (bvFullscreen) android.view.ViewGroup.LayoutParams.MATCH_PARENT else map.height
+        val desiredLeft = if (bvFullscreen) 0 else map.left
+        val desiredTop = if (bvFullscreen) 0 else map.top
         val params = projectionContainer.layoutParams as FrameLayout.LayoutParams
-        val top = if (bvFullscreen) 0 else bvLauncher.headerHeight
-        val bottom = if (bvFullscreen) 0 else bvLauncher.footerHeight
-        if (params.topMargin != top || params.bottomMargin != bottom) {
-            params.topMargin = top
-            params.bottomMargin = bottom
-            projectionContainer.layoutParams = params
+        if (params.width != desiredWidth || params.height != desiredHeight ||
+            params.leftMargin != desiredLeft || params.topMargin != desiredTop || params.bottomMargin != 0) {
+            projectionContainer.layoutParams = FrameLayout.LayoutParams(desiredWidth, desiredHeight,
+                Gravity.TOP or Gravity.LEFT).apply {
+                leftMargin = desiredLeft
+                topMargin = desiredTop
+            }
             if (hasProjection) updateVideoSurfaceLayout()
         }
         bvLauncher.render(hasProjection, projectionStarting, bvFullscreen, showTechnical)
@@ -1842,6 +1876,13 @@ class MainActivity : AppCompatActivity() {
         return sendAaButtonClick(scanCode)
     }
 
+    private fun sendDashboardMedia(scanCode: Int) {
+        if (!aasdkRunning || projectionStarting) return
+        if (!sendAaButtonClick(scanCode)) {
+            android.widget.Toast.makeText(this, "Control multimedia no disponible", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun sendAaButtonClick(scanCode: Int): Boolean {
         val down = AasdkNative.nativeSendButton(scanCode, true)
         val up = AasdkNative.nativeSendButton(scanCode, false)
@@ -2197,12 +2238,10 @@ class MainActivity : AppCompatActivity() {
             if (slot !in 0..1) {
                 return@mapNotNull null
             }
-            val frameX = (event.getX(index) / videoSurface.width) * projectionFrameWidth.toFloat()
-            val frameY = (event.getY(index) / videoSurface.height) * projectionFrameHeight.toFloat()
-            val activeX = frameX - (projectionMarginWidth.toFloat() / 2f)
-            val activeY = frameY - (projectionMarginHeight.toFloat() / 2f)
-            val x = activeX.toInt().coerceIn(0, projectionVideoWidth - 1)
-            val y = activeY.toInt().coerceIn(0, projectionVideoHeight - 1)
+            val x = DashboardGeometry.touchAxis(event.getX(index), videoSurface.width, projectionFrameWidth,
+                projectionMarginWidth, projectionVideoWidth)
+            val y = DashboardGeometry.touchAxis(event.getY(index), videoSurface.height, projectionFrameHeight,
+                projectionMarginHeight, projectionVideoHeight)
             TouchPoint(slot, x, y)
         }.sortedBy { it.slot }.take(2)
     }
@@ -2447,6 +2486,7 @@ class MainActivity : AppCompatActivity() {
         projectionStarting = true
         aasdkRunning = false
         wirelessStatusText.text = getString(R.string.projection_connecting)
+        applyProjectionResolution(selectedProjectionResolution())
         CarSensorBridge.start()
         ContextCompat.startForegroundService(this, Intent(this, ProjectionService::class.java).apply {
             action = Constants.ACTION_WIRELESS_START

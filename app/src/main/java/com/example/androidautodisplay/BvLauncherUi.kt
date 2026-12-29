@@ -1,5 +1,6 @@
 package com.example.androidautodisplay
 
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -14,16 +15,14 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.util.Date
 import java.util.Locale
 
-/**
- * BV's native dashboard. All views sit in the existing projection Activity.
- * No decoder, SurfaceView, USB session or Android Auto protocol state is owned here.
- */
+/** Dashboard geometry is independent of the AA session and owns no SurfaceView. */
 internal class BvLauncherUi(
     private val activity: AppCompatActivity,
     private val root: FrameLayout,
@@ -32,16 +31,18 @@ internal class BvLauncherUi(
     private val onTechnical: () -> Unit,
     private val onExitTechnical: () -> Unit,
     private val onExport: () -> Unit,
-    private val onHome: () -> Unit
+    private val onHome: () -> Unit,
+    private val onGeometryChanged: () -> Unit,
+    private val onPrevious: () -> Unit,
+    private val onPlayPause: () -> Unit,
+    private val onNext: () -> Unit
 ) {
-    private enum class Page(val title: String) {
-        HOME("Inicio"), SOUND("Sonido"), DATA("Auto Data"), APPS("Apps"), SETTINGS("Ajustes")
-    }
+    private enum class Page { HOME, SOUND, DATA, APPS, SETTINGS }
     private data class Palette(val bg: Int, val card: Int, val text: Int, val muted: Int, val accent: Int, val onAccent: Int)
-    private val day = Palette(Color.rgb(237,241,246), Color.WHITE, Color.rgb(22,33,46),
-        Color.rgb(74,85,104), Color.rgb(23,84,133), Color.WHITE)
-    private val night = Palette(Color.rgb(15,20,27), Color.rgb(29,38,49), Color.rgb(232,240,248),
-        Color.rgb(162,181,197), Color.rgb(125,191,233), Color.rgb(12,30,44))
+    private val day = Palette(Color.rgb(225,232,240), Color.rgb(249,251,254), Color.rgb(20,33,46),
+        Color.rgb(68,83,100), Color.rgb(22,84,134), Color.WHITE)
+    private val night = Palette(Color.rgb(10,16,24), Color.rgb(24,35,47), Color.rgb(233,242,250),
+        Color.rgb(161,183,200), Color.rgb(110,192,234), Color.rgb(8,26,39))
     private var palette = night
     private var page = Page.HOME
     private var projection = false
@@ -53,38 +54,47 @@ internal class BvLauncherUi(
     private var dataStatus: TextView? = null
     private var running = false
     private val ticker = Handler(Looper.getMainLooper())
-
+    private val prefs = activity.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
     val headerHeight = dp(58)
-    val footerHeight = dp(68)
 
-    private val header = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(12), dp(4), dp(12), dp(4))
-    }
+    private val chromeCards = mutableListOf<View>()
+    private val chromeText = mutableListOf<Pair<TextView, Boolean>>()
+    private val buttons = mutableListOf<Button>()
+    private val tabs = linkedMapOf<Page, Button>()
+
+    private val rail = column(Gravity.CENTER).apply { setPadding(dp(3), dp(4), dp(3), dp(4)) }
+    private val side = column(Gravity.TOP)
+    private val fuel = column(Gravity.CENTER).apply { setPadding(dp(3), dp(3), dp(3), dp(3)) }
     private val footer = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), dp(6), dp(10), dp(6))
     }
     private val panel = FrameLayout(activity).apply { isClickable = true }
     private val scroll = ScrollView(activity).apply {
         isFillViewport = true
         overScrollMode = View.OVER_SCROLL_NEVER
     }
-    private val panelContent = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(22), dp(16), dp(22), dp(16))
-    }
-    private val home = button("BV · Inicio") { select(Page.HOME); onHome() }
-    private val connection = text("", 17f, bold = true)
-    private val clock = text("", 17f, bold = true)
-    private val expand = button("Expandir") { select(Page.HOME); onExpand() }
-    private val collapse = button("BV · Inicio") { onCollapse() }.apply {
-        contentDescription = "Volver a BV Launcher"
-    }
+    private val panelContent = column(Gravity.CENTER).apply { setPadding(dp(12), dp(9), dp(12), dp(9)) }
+    private val clock = chromeLabel("", 14f, true)
+    private val connection = chromeLabel("", 19f, true)
+    private val notice = chromeLabel("", 12f, false)
+    private val mediaTitle = chromeLabel("Android Auto", 16f, true)
+    private val mediaDetail = chromeLabel("Audio del teléfono", 12f, false)
+    private val expand = button("Ampliar AA") { select(Page.HOME); onExpand() }
+    private val collapse = button("BV · Inicio") { onCollapse() }
     private val technicalBack = button("Volver a BV") { onExitTechnical() }
-    private val tabs = linkedMapOf<Page, Button>()
+    private val previous = button("⏮", onPrevious).apply { contentDescription = "Anterior" }
+    private val playPause = button("⏯", onPlayPause).apply { contentDescription = "Reproducir o pausar" }
+    private val next = button("⏭", onNext).apply { contentDescription = "Siguiente" }
+    private val logo = button("BV") { select(Page.APPS) }.apply {
+        textSize = 26f
+        contentDescription = "Abrir aplicaciones"
+    }
+    private val reset = button("Reset\ntanque") {}.apply {
+        isEnabled = false
+        contentDescription = "Reiniciar promedio del tanque: pendiente de integración OBD"
+        textSize = 12f
+    }
     private val tick = object : Runnable {
         override fun run() {
             if (!running) return
@@ -94,38 +104,93 @@ internal class BvLauncherUi(
     }
 
     init {
-        header.addView(home, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.MATCH_PARENT))
-        header.addView(connection, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-            marginStart = dp(12)
-        })
-        header.addView(clock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-            marginEnd = dp(12)
-        })
-        header.addView(expand, LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.MATCH_PARENT))
-        listOf(Page.SOUND, Page.DATA, Page.APPS, Page.SETTINGS).forEach { tab ->
-            val b = button(tab.title) { select(tab) }
-            tabs[tab] = b
-            footer.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                marginStart = dp(4)
-                marginEnd = dp(4)
-            })
+        rail.addView(clock, weightedColumn(0.9f))
+        listOf(Page.HOME to "Inicio", Page.SOUND to "Audio", Page.DATA to "Datos", Page.SETTINGS to "Ajustes").forEach { (target, label) ->
+            val b = button(label) { select(target); if (target == Page.HOME) onHome() }
+            tabs[target] = b
+            rail.addView(b, weightedColumn(1f).apply { topMargin = dp(4) })
         }
-        scroll.addView(panelContent, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        panel.addView(scroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
-            topMargin = headerHeight
-            bottomMargin = footerHeight
-        })
-        root.addView(header, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, headerHeight, Gravity.TOP))
-        root.addView(footer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, footerHeight, Gravity.BOTTOM))
+        val notices = column(Gravity.CENTER).apply { setPadding(dp(7), dp(5), dp(7), dp(5)) }
+        chromeCards.add(notices)
+        notices.addView(chromeLabel("Avisos", 12f, false), weightedColumn(0.6f))
+        notices.addView(connection, weightedColumn(1f))
+        notices.addView(notice, weightedColumn(1f))
+        notices.addView(expand, weightedColumn(0.9f))
+        side.addView(notices, weightedColumn(0.39f).apply { bottomMargin = dp(5) })
+
+        val media = column(Gravity.CENTER).apply { setPadding(dp(7), dp(4), dp(7), dp(4)) }
+        chromeCards.add(media)
+        media.addView(chromeLabel("♪", 42f, true), weightedColumn(1.7f))
+        media.addView(mediaTitle, weightedColumn(0.8f))
+        media.addView(mediaDetail, weightedColumn(0.7f))
+        val transportControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        listOf(previous, playPause, next).forEach {
+            it.textSize = 23f
+            transportControls.addView(it, weightedRow(1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+        }
+        media.addView(transportControls, weightedColumn(1.15f))
+        side.addView(media, weightedColumn(0.61f))
+
+        fuel.addView(metric("R. inst.", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
+        fuel.addView(metric("R. tanque", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
+        fuel.addView(reset, weightedColumn(0.8f))
+
+        // These slots stay explicitly unavailable until the OBD survey establishes support.
+        listOf(Triple("REF", "—", "°C"), Triple("TRANS", "—", "°C"),
+            Triple("VOLT", "—", "V"), Triple("RPM", "—", "rpm"), Triple("CARGA", "—", "%"))
+            .forEach { (label, value, unit) ->
+                footer.addView(metric(label, value, unit, compact = true), weightedRow(1f).apply { marginEnd = dp(4) })
+            }
+        val dspCard = column(Gravity.CENTER).apply { setPadding(dp(4), dp(3), dp(4), dp(3)) }
+        chromeCards.add(dspCard)
+        dspCard.addView(chromeLabel("DSP · perfiles", 11f, false), weightedColumn(0.7f))
+        val dspButtons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        (1..3).forEach { index ->
+            val b = button(index.toString()) {}.apply {
+                isEnabled = false
+                contentDescription = "Perfil DSP $index, pendiente de vinculación al estéreo"
+            }
+            dspButtons.addView(b, weightedRow(1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+        }
+        dspCard.addView(dspButtons, weightedColumn(1.3f))
+        footer.addView(dspCard, weightedRow(1.8f))
+
+        scroll.addView(panelContent, FrameLayout.LayoutParams(-1, -2))
+        panel.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        root.addView(panel, FrameLayout.LayoutParams(1, 1))
+        root.addView(rail, FrameLayout.LayoutParams(1, 1))
+        root.addView(side, FrameLayout.LayoutParams(1, 1))
+        root.addView(fuel, FrameLayout.LayoutParams(1, 1))
+        root.addView(footer, FrameLayout.LayoutParams(1, 1))
+        root.addView(logo, FrameLayout.LayoutParams(1, 1))
         root.addView(collapse, FrameLayout.LayoutParams(dp(116), dp(48), Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(8)
-            marginEnd = dp(8)
+            topMargin = dp(6); marginEnd = dp(6)
         })
         root.addView(technicalBack, FrameLayout.LayoutParams(dp(130), dp(46), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(8)
+            topMargin = dp(6)
         })
         render(false, false, false, false)
+    }
+
+    fun geometry(): DashboardGeometry.Dashboard {
+        val (screenW, screenH) = ProjectionResolutionOptions.screenSize(activity)
+        val width = if (root.width >= 64) root.width else maxOf(screenW, screenH).coerceAtLeast(64)
+        val height = if (root.height >= 64) root.height else minOf(screenW, screenH).coerceAtLeast(64)
+        return DashboardGeometry.dashboard(width, height, prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, 14),
+            prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, 17))
+    }
+
+    private fun place(view: View, bounds: DashboardGeometry.Box) {
+        val old = view.layoutParams as FrameLayout.LayoutParams
+        if (old.width == bounds.width && old.height == bounds.height &&
+            old.leftMargin == bounds.left && old.topMargin == bounds.top) return
+        view.layoutParams = FrameLayout.LayoutParams(bounds.width, bounds.height, Gravity.TOP or Gravity.LEFT).apply {
+            leftMargin = bounds.left
+            topMargin = bounds.top
+        }
     }
 
     fun start() {
@@ -135,90 +200,66 @@ internal class BvLauncherUi(
         ticker.postDelayed(tick, 1000L)
     }
 
-    fun stop() {
-        running = false
-        ticker.removeCallbacks(tick)
-    }
+    fun stop() { running = false; ticker.removeCallbacks(tick) }
 
     fun render(hasProjection: Boolean, connecting: Boolean, fullscreen: Boolean, inTechnical: Boolean) {
-        projection = hasProjection
-        starting = connecting
-        full = hasProjection && fullscreen
-        technical = inTechnical
+        projection = hasProjection; starting = connecting
+        full = hasProjection && fullscreen; technical = inTechnical
+        val g = geometry()
+        place(rail, g.rail); place(side, g.side); place(fuel, g.telemetry)
+        place(footer, g.footer); place(logo, g.logo); place(panel, g.map)
         renderCurrent()
     }
 
-    fun showHome() {
-        select(Page.HOME)
-    }
-
+    fun showHome() { select(Page.HOME) }
     fun hasOpenPage(): Boolean = page != Page.HOME && !full && !technical
-
     fun goBack(): Boolean {
         if (page == Page.HOME || full || technical) return false
-        select(Page.HOME)
-        onHome()
-        return true
+        select(Page.HOME); onHome(); return true
     }
 
-    private fun select(next: Page) {
-        if (page != next) {
-            page = next
-            lastPanelKey = null
-        }
+    private fun select(nextPage: Page) {
+        if (page != nextPage) { page = nextPage; lastPanelKey = null }
         renderCurrent()
     }
 
-    private fun refreshDynamic() {
-        val nextPalette = if (IlluminationManager.latestSnapshot.effectiveNight == false) day else night
-        if (palette != nextPalette) {
-            palette = nextPalette
-            lastPanelKey = null
-        }
-        renderCurrent()
-    }
+    private fun refreshDynamic() { renderCurrent() }
 
     private fun renderCurrent() {
         val nextPalette = if (IlluminationManager.latestSnapshot.effectiveNight == false) day else night
-        val changedTheme = palette != nextPalette
+        val changed = palette != nextPalette
         palette = nextPalette
-        if (changedTheme) lastPanelKey = null
-
-        header.visibility = if (!full && !technical) View.VISIBLE else View.GONE
-        footer.visibility = header.visibility
+        if (changed) lastPanelKey = null
+        val dashboard = !full && !technical
+        listOf(rail, side, fuel, footer, logo).forEach { it.visibility = if (dashboard) View.VISIBLE else View.GONE }
+        panel.visibility = if (dashboard && (!projection || page != Page.HOME)) View.VISIBLE else View.GONE
         collapse.visibility = if (full && !technical) View.VISIBLE else View.GONE
         technicalBack.visibility = if (technical) View.VISIBLE else View.GONE
         expand.visibility = if (projection && !full && !technical) View.VISIBLE else View.GONE
-        panel.visibility = if (!full && !technical && (!projection || page != Page.HOME)) View.VISIBLE else View.GONE
-
         if (!technical) root.setBackgroundColor(palette.bg)
-        header.setBackgroundColor(palette.bg)
-        footer.setBackgroundColor(palette.bg)
-        panel.setBackgroundColor(palette.bg)
-        connection.setTextColor(palette.text)
-        connection.text = when {
-            starting -> "Conectando Android Auto"
-            projection -> "Android Auto"
-            else -> "Sin teléfono conectado"
+        panel.setBackgroundColor(palette.card)
+        if (changed || lastChromeKey == null) {
+            chromeCards.forEach { it.background = shape(palette.card, dp(10).toFloat()) }
+            chromeText.forEach { (view, strong) -> view.setTextColor(if (strong) palette.text else palette.muted) }
         }
-        clock.setTextColor(palette.text)
+        connection.text = when {
+            starting -> "Conectando AA"
+            projection -> "AA conectado"
+            else -> "Sin teléfono"
+        }
+        notice.text = if (projection) "Avisos del teléfono dentro de AA" else "Conecta tu teléfono"
+        mediaTitle.text = if (projection) "Android Auto" else "Sin reproducción"
+        mediaDetail.text = if (projection) "Control multimedia" else "Selecciona una fuente de audio"
         clock.text = DateFormat.getTimeFormat(activity).format(Date())
-        val chromeKey = page.name + "/" + (palette == night)
+        listOf(previous, playPause, next).forEach { it.isEnabled = projection && !starting }
+        val chromeKey = "${page.name}/${palette == night}/$projection/$starting"
         if (chromeKey != lastChromeKey) {
             lastChromeKey = chromeKey
-            styleButton(home, page == Page.HOME)
-            styleButton(expand, true)
-            styleButton(collapse, true)
-            styleButton(technicalBack, true)
-            tabs.forEach { (tab, button) -> styleButton(button, page == tab) }
+            buttons.forEach { styleButton(it, (it == logo && page == Page.APPS) || tabs[page] == it) }
         }
 
-        // Rebuild only if the actual displayed page or its state changes.
         val key = page.name + "/" + projection + "/" + starting + "/" + (palette == night)
-        if (panel.visibility == View.VISIBLE && key != lastPanelKey) {
-            lastPanelKey = key
-            rebuildPanel()
-        }
+        if (panel.visibility == View.VISIBLE && key != lastPanelKey) { lastPanelKey = key; rebuildPanel() }
         updateData()
     }
 
@@ -228,32 +269,32 @@ internal class BvLauncherUi(
         panelContent.gravity = if (page == Page.HOME) Gravity.CENTER else Gravity.TOP
         when (page) {
             Page.HOME -> {
-                addText("Android Auto", 31f, bold = true)
-                addText("Conecta tu teléfono por USB o inicia una conexión inalámbrica.", 17f)
+                addText("Android Auto", 26f, true)
+                addText("Conecta tu teléfono", 15f)
                 addAction("Conexión y configuración", true, onTechnical)
             }
             Page.SOUND -> {
-                addText("Fuentes de sonido", 25f, bold = true)
+                addText("Fuentes de sonido", 21f, true)
                 addAction("Radio FM") { openPackage("com.nwd.radio") }
                 addAction("Música Bluetooth") { openPackage("com.nwd.bt.music") }
                 addAction("Ecualizador / DSP") { openPackage("com.nwd.audioset") }
                 addAction("Teléfono Bluetooth") { openPackage("com.nwd.android.phone") }
             }
             Page.DATA -> {
-                addText("Datos del vehículo", 25f, bold = true)
-                dataStatus = addText("", 19f)
-                addText("Los datos de motor y OBD-II aún no están integrados.", 15f)
+                addText("Datos del vehículo", 21f, true)
+                dataStatus = addText("", 15f)
+                addText("Telemetría OBD-II pendiente de validación.", 13f)
             }
             Page.APPS -> {
-                addText("Aplicaciones", 25f, bold = true)
+                addText("Aplicaciones", 21f, true)
                 val pm = activity.packageManager
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                val installed = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+                val apps = runCatching { pm.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
                     .filter { it.activityInfo.packageName != activity.packageName }
                     .distinctBy { it.activityInfo.packageName }
                     .sortedBy { it.loadLabel(pm).toString().lowercase(Locale.ROOT) }
-                if (installed.isEmpty()) addText("No se encontraron aplicaciones compatibles.", 17f)
-                installed.forEach { info ->
+                if (apps.isEmpty()) addText("Sin aplicaciones disponibles", 14f)
+                apps.forEach { info ->
                     addAction(info.loadLabel(pm).toString()) {
                         open(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                             .setClassName(info.activityInfo.packageName, info.activityInfo.name))
@@ -261,41 +302,74 @@ internal class BvLauncherUi(
                 }
             }
             Page.SETTINGS -> {
-                addText("Ajustes", 25f, bold = true)
-                addText("Tema automático según el MCU", 17f)
+                addText("Dimensiones del tablero", 21f, true)
+                addBandSlider("Ancho combustible", Constants.BV_FUEL_BAND_PERCENT, 14, 11, 22)
+                addBandSlider("Alto telemetría", Constants.BV_BOTTOM_BAND_PERCENT, 17, 14, 25)
+                addText("El tamaño visible cambia sin renegociar. Para adaptar el vídeo al nuevo espacio, reconecta AA.", 13f)
+                addAction("Restablecer dimensiones") {
+                    prefs.edit().remove(Constants.BV_FUEL_BAND_PERCENT).remove(Constants.BV_BOTTOM_BAND_PERCENT).apply()
+                    lastPanelKey = null
+                    onGeometryChanged()
+                }
                 addAction("Exportar diagnóstico", false, onExport)
                 addAction("Ajustes técnicos de LibAuto", false, onTechnical)
                 addAction("Launcher original") {
-                    val original = "com.android.launchertheme"
-                    val target = activity.packageManager.getLaunchIntentForPackage(original)
-                        ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(original)
-                    open(target)
+                    val pkg = "com.android.launchertheme"
+                    open(activity.packageManager.getLaunchIntentForPackage(pkg)
+                        ?: Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg))
                 }
             }
         }
         scroll.scrollTo(0, 0)
     }
 
+    private fun addBandSlider(label: String, key: String, default: Int, minimum: Int, maximum: Int) {
+        val current = prefs.getInt(key, default).coerceIn(minimum, maximum)
+        val value = addText("$label: $current%", 14f, true)
+        val bar = SeekBar(activity).apply {
+            this.max = maximum - minimum
+            progress = current - minimum
+            contentDescription = label
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    val percent = minimum + progress
+                    value.text = "$label: $percent%"
+                    prefs.edit().putInt(key, percent).apply()
+                    onGeometryChanged()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        panelContent.addView(bar, LinearLayout.LayoutParams(-1, dp(44)))
+    }
+
     private fun updateData() {
         val snapshot = IlluminationManager.latestSnapshot
         val light = when (snapshot.detectedNight) {
-            true -> "Encendidas · Noche"
-            false -> "Apagadas · Día"
-            null -> "Sin lectura válida"
+            true -> "Encendidas · Noche"; false -> "Apagadas · Día"; null -> "Sin lectura válida"
         }
-        dataStatus?.text = "Iluminación: " + light +
+        dataStatus?.text = "Iluminación: $light" +
             "\nRetroiluminación MCU: " + (snapshot.current?.toString() ?: "—") +
             "\nReferencia nocturna: " + (snapshot.nightReference?.toString() ?: "—") +
             "\nAndroid Auto: " + (if (starting) "Conectando" else if (projection) "Activo" else "Desconectado")
     }
 
+    private fun metric(label: String, value: String, unit: String, compact: Boolean = false): LinearLayout {
+        return column(Gravity.CENTER).apply {
+            chromeCards.add(this)
+            setPadding(dp(2), dp(2), dp(2), dp(2))
+            addView(chromeLabel(label, if (compact) 10f else 13f, false), weightedColumn(0.8f))
+            addView(chromeLabel(value, if (compact) 24f else 29f, true), weightedColumn(1.4f))
+            addView(chromeLabel(unit, if (compact) 10f else 12f, false), weightedColumn(0.7f))
+        }
+    }
+
     private fun openPackage(pkg: String) {
         val target = activity.packageManager.getLaunchIntentForPackage(pkg)
-        if (target == null) {
-            Toast.makeText(activity, "Aplicación no disponible", Toast.LENGTH_SHORT).show()
-            return
-        }
-        open(target)
+        if (target == null) Toast.makeText(activity, "Aplicación no disponible", Toast.LENGTH_SHORT).show()
+        else open(target)
     }
 
     private fun open(intent: Intent) {
@@ -306,50 +380,48 @@ internal class BvLauncherUi(
     private fun addText(message: String, size: Float, bold: Boolean = false): TextView {
         val label = text(message, size, bold).apply {
             setTextColor(if (bold) palette.text else palette.muted)
+            maxLines = Int.MAX_VALUE
             gravity = if (page == Page.HOME) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(0, dp(5), 0, dp(5))
+            setPadding(0, dp(4), 0, dp(4))
         }
-        panelContent.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT))
+        panelContent.addView(label, LinearLayout.LayoutParams(-1, -2))
         return label
     }
 
     private fun addAction(label: String, selected: Boolean = false, action: () -> Unit) {
-        val b = button(label, action)
+        val b = button(label, false, action)
         styleButton(b, selected)
-        panelContent.addView(b, LinearLayout.LayoutParams(
-            if (page == Page.HOME) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT,
-            dp(54)
-        ).apply { topMargin = dp(8) })
+        panelContent.addView(b, LinearLayout.LayoutParams(-1, dp(45)).apply { topMargin = dp(4) })
     }
 
+    private fun column(g: Int) = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = g }
+    private fun weightedColumn(weight: Float) = LinearLayout.LayoutParams(-1, 0, weight)
+    private fun weightedRow(weight: Float) = LinearLayout.LayoutParams(0, -1, weight)
     private fun text(value: String, size: Float, bold: Boolean = false) = TextView(activity).apply {
-        this.text = value
-        textSize = size
-        gravity = Gravity.CENTER_VERTICAL
+        this.text = value; textSize = size; gravity = Gravity.CENTER
+        includeFontPadding = false
         if (bold) setTypeface(typeface, Typeface.BOLD)
+        maxLines = 2
     }
-
-    private fun button(label: String, action: () -> Unit) = Button(activity).apply {
-        text = label
-        isAllCaps = false
-        textSize = 16f
-        minWidth = 0
-        minimumWidth = 0
-        minHeight = 0
-        minimumHeight = 0
-        setPadding(dp(8), 0, dp(8), 0)
-        setOnClickListener { action() }
-    }
-
+    private fun chromeLabel(value: String, size: Float, bold: Boolean): TextView =
+        text(value, size, bold).apply {
+            setAutoSizeTextTypeUniformWithConfiguration(8, size.toInt().coerceAtLeast(9), 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP)
+        }.also { chromeText.add(it to bold) }
+    private fun button(label: String, action: () -> Unit): Button = button(label, true, action)
+    private fun button(label: String, register: Boolean, action: () -> Unit): Button =
+        Button(activity).apply {
+            text = label; isAllCaps = false; textSize = 12f
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(dp(2), 0, dp(2), 0)
+            setOnClickListener { action() }
+        }.also { if (register) buttons.add(it) }
+    private fun shape(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
     private fun styleButton(button: Button, selected: Boolean) {
         button.backgroundTintList = null
-        button.background = GradientDrawable().apply {
-            setColor(if (selected) palette.accent else palette.card)
-            cornerRadius = dp(10).toFloat()
-        }
-        button.setTextColor(if (selected) palette.onAccent else palette.text)
+        button.background = shape(if (selected) palette.accent else palette.card, dp(8).toFloat())
+        button.setTextColor(if (!button.isEnabled) palette.muted else if (selected) palette.onAccent else palette.text)
+        button.alpha = if (button.isEnabled) 1f else 0.62f
     }
-
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
 }

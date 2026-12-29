@@ -11,8 +11,8 @@ android {
         applicationId "com.bv.libauto.yaris"
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName "0.10-bv-launcher-0.2"
+        versionCode 11
+        versionName "0.11-bv-launcher-0.3"
         setProperty("archivesBaseName", "LibAuto")
 
         ndk {
@@ -81,4 +81,5 @@ dependencies {
     implementation "androidx.appcompat:appcompat:1.6.1"
     implementation "com.google.android.material:material:1.11.0"
     implementation "androidx.lifecycle:lifecycle-service:2.7.0"
+    testImplementation "junit:junit:4.13.2"
 }

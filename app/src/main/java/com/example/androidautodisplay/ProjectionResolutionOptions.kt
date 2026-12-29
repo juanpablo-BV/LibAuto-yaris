@@ -6,7 +6,6 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 data class ProjectionResolutionOption(
     val key: String,
@@ -26,38 +25,32 @@ object ProjectionResolutionOptions {
         ProjectionResolutionOption(Constants.PROJECTION_RESOLUTION_1080P, 1920, 1080, 3)
     )
 
-    fun resolve(context: Context, qualityKey: String?, useNativeAspect: Boolean): ProjectionResolutionOption {
+    fun resolve(context: Context, qualityKey: String?, useNativeAspect: Boolean,
+                useDashboardAspect: Boolean = false): ProjectionResolutionOption {
         val fixed = fixed16x9.firstOrNull { it.key == qualityKey }
             ?: fixed16x9.first { it.key == Constants.DEFAULT_PROJECTION_RESOLUTION }
-        if (!useNativeAspect) {
-            return fixed
-        }
+        if (!useNativeAspect && !useDashboardAspect) return fixed
 
         val (screenWidth, screenHeight) = screenSize(context)
-        val landscapeWidth = max(screenWidth, screenHeight).coerceAtLeast(1)
-        val landscapeHeight = min(screenWidth, screenHeight).coerceAtLeast(1)
-        val screenAspect = landscapeWidth.toFloat() / landscapeHeight.toFloat()
-        val frameAspect = fixed.frameWidth.toFloat() / fixed.frameHeight.toFloat()
-        val (activeWidth, activeHeight) = if (screenAspect > frameAspect) {
-            val height = roundToEven((fixed.frameWidth / screenAspect).roundToInt()).coerceAtLeast(2)
-            fixed.frameWidth to height.coerceAtMost(fixed.frameHeight)
-        } else {
-            val width = roundToEven((fixed.frameHeight * screenAspect).roundToInt()).coerceAtLeast(2)
-            width.coerceAtMost(fixed.frameWidth) to fixed.frameHeight
-        }
-        return fixed.copy(
-            width = activeWidth,
-            height = activeHeight,
-            marginWidth = (fixed.frameWidth - activeWidth).coerceAtLeast(0),
-            marginHeight = (fixed.frameHeight - activeHeight).coerceAtLeast(0)
-        )
+        val landscapeWidth = max(screenWidth, screenHeight).coerceAtLeast(64)
+        val landscapeHeight = min(screenWidth, screenHeight).coerceAtLeast(64)
+        val aspect = if (useDashboardAspect) {
+            val prefs = context.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
+            val map = DashboardGeometry.dashboard(landscapeWidth, landscapeHeight,
+                prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, 14),
+                prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, 17)).map
+            map.width.toDouble() / map.height
+        } else landscapeWidth.toDouble() / landscapeHeight
+        val active = DashboardGeometry.activeFrame(fixed.frameWidth, fixed.frameHeight, aspect)
+        return fixed.copy(width = active.width, height = active.height,
+            marginWidth = active.marginWidth, marginHeight = active.marginHeight)
     }
 
     fun isKnownQualityKey(key: String?): Boolean {
         return fixed16x9.any { it.key == key }
     }
 
-    private fun screenSize(context: Context): Pair<Int, Int> {
+    fun screenSize(context: Context): Pair<Int, Int> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val windowManager = context.getSystemService(WindowManager::class.java)
             val bounds = windowManager.currentWindowMetrics.bounds
@@ -72,7 +65,4 @@ object ProjectionResolutionOptions {
         return metrics.widthPixels to metrics.heightPixels
     }
 
-    private fun roundToEven(value: Int): Int {
-        return if (value % 2 == 0) value else value - 1
-    }
 }
