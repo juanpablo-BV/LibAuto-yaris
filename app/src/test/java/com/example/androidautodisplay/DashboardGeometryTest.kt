@@ -7,8 +7,8 @@ import kotlin.math.abs
 class DashboardGeometryTest {
     @Test fun allPanelsFitAndDoNotOverlapAcrossScreensAndBandSizes() {
         for ((width, height) in listOf(800 to 480, 1024 to 600, 1280 to 720, 1920 to 1080, 1920 to 720)) {
-            for (fuel in 11..22) for (bottom in 14..25) {
-                val g = DashboardGeometry.dashboard(width, height, fuel, bottom)
+            for (fuel in 10..20) for (bottom in 10..20) for (linked in listOf(true, false)) {
+                val g = DashboardGeometry.dashboard(width, height, fuel, bottom, linked)
                 // Home and native-menu body elements are mutually exclusive.
                 for (boxes in listOf(
                     listOf(g.map, g.telemetry, g.footer, g.logo),
@@ -24,29 +24,38 @@ class DashboardGeometryTest {
                             a.bottom <= b.top || b.bottom <= a.top)
                     }
                 }
-                assertEquals(g.rail.left, g.map.left)
-                assertEquals(g.panel.right, g.map.right)
-                assertEquals(g.rail.top, g.map.top)
-                assertEquals(g.panel.bottom, g.map.bottom)
+                assertTrue(g.map.left >= g.rail.left && g.map.right <= g.panel.right)
+                assertTrue(g.map.top >= g.rail.top && g.map.bottom <= g.panel.bottom)
+                if (linked) assertEquals(g.map.width * 9, g.map.height * 16)
             }
         }
     }
 
     @Test fun homeProjectionUsesFullBody() {
         val g = DashboardGeometry.dashboard(1280, 720)
-        assertEquals(1083, g.map.width)
-        assertEquals(580, g.map.height)
-        assertEquals(g.footer.width, g.map.width)
+        assertEquals(1120, g.map.width)
+        assertEquals(630, g.map.height)
+        assertEquals(g.map.width * 9, g.map.height * 16)
+        assertTrue(g.map.width.toDouble() * g.map.height / (1280 * 720) >= 0.76)
         assertTrue(g.map.width > g.panel.width)
     }
 
     @Test fun bandsChangeMapDimensions() {
-        val small = DashboardGeometry.dashboard(1280, 720, 11, 14)
-        val large = DashboardGeometry.dashboard(1280, 720, 22, 25)
+        val small = DashboardGeometry.dashboard(1280, 720, 10, 10, false)
+        val large = DashboardGeometry.dashboard(1280, 720, 20, 20, false)
         assertTrue(large.telemetry.width > small.telemetry.width)
         assertTrue(large.footer.height > small.footer.height)
         assertTrue(large.map.width < small.map.width)
         assertTrue(large.map.height < small.map.height)
+    }
+
+    @Test fun linkedBandsUseWidthSettingAndMaintainAspectEvenOnNon16x9Screen() {
+        val linked = DashboardGeometry.dashboard(1024, 600, 12, 20, true)
+        val same = DashboardGeometry.dashboard(1024, 600, 12, 12, true)
+        assertEquals(linked, same)
+        assertEquals(linked.map.width * 9, linked.map.height * 16)
+        val unlinked = DashboardGeometry.dashboard(1024, 600, 12, 20, false)
+        assertTrue(unlinked.footer.height > linked.footer.height)
     }
 
     @Test fun negotiatedPaddingAndLayoutMatchDashboardWithoutStretch() {

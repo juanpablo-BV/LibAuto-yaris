@@ -37,8 +37,9 @@ object ProjectionResolutionOptions {
         val aspect = if (useDashboardAspect) {
             val prefs = context.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
             val map = DashboardGeometry.dashboard(landscapeWidth, landscapeHeight,
-                prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, 14),
-                prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, 17)).map
+                prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND),
+                prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND),
+                prefs.getBoolean(Constants.BV_LINK_BANDS, true)).map
             map.width.toDouble() / map.height
         } else landscapeWidth.toDouble() / landscapeHeight
         val active = DashboardGeometry.activeFrame(fixed.frameWidth, fixed.frameHeight, aspect)

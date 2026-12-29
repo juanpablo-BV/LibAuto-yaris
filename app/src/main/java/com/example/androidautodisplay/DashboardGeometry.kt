@@ -11,21 +11,34 @@ internal object DashboardGeometry {
 
     data class Dashboard(val rail: Box, val map: Box, val panel: Box, val telemetry: Box, val footer: Box, val logo: Box)
 
-    fun dashboard(width: Int, height: Int, fuelPercent: Int = 14, bottomPercent: Int = 17): Dashboard {
+    const val DEFAULT_BAND = 12
+    const val MIN_BAND = 10
+    const val MAX_BAND = 20
+
+    /** In linked mode the percentages agree and the largest 16:9 rectangle is
+     * fitted into the upper-left body, including on a panel that is not 16:9. */
+    fun dashboard(width: Int, height: Int, fuelPercent: Int = DEFAULT_BAND,
+                  bottomPercent: Int = DEFAULT_BAND, linked: Boolean = true): Dashboard {
         require(width >= 64 && height >= 64)
-        val gap = (minOf(width, height) * 0.012).roundToInt().coerceAtLeast(2)
-        val footerTop = (height * (100 - bottomPercent.coerceIn(14, 25)) / 100.0).roundToInt()
+        val gap = (minOf(width, height) * 0.003).roundToInt().coerceAtLeast(1)
+        val fuel = fuelPercent.coerceIn(MIN_BAND, MAX_BAND)
+        val bottom = if (linked) fuel else bottomPercent.coerceIn(MIN_BAND, MAX_BAND)
+        val footerTop = (height * (100 - bottom) / 100.0).roundToInt()
         val railRight = (width * 0.095).roundToInt()
-        val telemetryLeft = (width * (100 - fuelPercent.coerceIn(11, 22)) / 100.0).roundToInt()
+        val telemetryLeft = (width * (100 - fuel) / 100.0).roundToInt()
+        val bodyWidth = telemetryLeft - gap * 2
         val bodyHeight = footerTop - gap * 2
+        val scale = minOf(bodyWidth / 16, bodyHeight / 9).coerceAtLeast(1)
+        val activeWidth = if (linked) scale * 16 else bodyWidth
+        val activeHeight = if (linked) scale * 9 else bodyHeight
         return Dashboard(
             rail = Box(gap, gap, railRight - gap * 2, bodyHeight),
-            // AA owns its own navigation rail, map, messages and media. It occupies
-            // the entire body on Home; the native rail and menu are alternate views.
-            map = Box(gap, gap, telemetryLeft - gap * 2, bodyHeight),
+            // Never crop or stretch real AA: lock the viewport to exact 16:9.
+            map = Box(gap + (bodyWidth - activeWidth) / 2,
+                gap + (bodyHeight - activeHeight) / 2, activeWidth, activeHeight),
             panel = Box(railRight, gap, telemetryLeft - railRight - gap, bodyHeight),
             telemetry = Box(telemetryLeft, gap, width - telemetryLeft - gap, bodyHeight),
-            footer = Box(gap, footerTop, telemetryLeft - gap * 2, height - footerTop - gap),
+            footer = Box(gap, footerTop, bodyWidth, height - footerTop - gap),
             logo = Box(telemetryLeft, footerTop, width - telemetryLeft - gap, height - footerTop - gap)
         )
     }

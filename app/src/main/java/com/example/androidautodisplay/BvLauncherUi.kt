@@ -4,7 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Drawable
+import android.content.res.ColorStateList
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.RelativeSizeSpan
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -42,11 +46,16 @@ internal class BvLauncherUi(
     private val onNext: () -> Unit
 ) {
     private enum class Page { HOME, SOUND, DATA, APPS, SETTINGS }
-    private data class Palette(val bg: Int, val card: Int, val text: Int, val muted: Int, val accent: Int, val onAccent: Int)
-    private val day = Palette(Color.rgb(225,232,240), Color.rgb(249,251,254), Color.rgb(20,33,46),
-        Color.rgb(68,83,100), Color.rgb(22,84,134), Color.WHITE)
-    private val night = Palette(Color.rgb(10,16,24), Color.rgb(24,35,47), Color.rgb(233,242,250),
-        Color.rgb(161,183,200), Color.rgb(110,192,234), Color.rgb(8,26,39))
+    private data class Palette(val bg: Int, val card: Int, val text: Int, val muted: Int,
+        val accent: Int, val edge: Int, val highlight: Int)
+    private val day = Palette(Color.rgb(18,21,22), Color.rgb(39,42,44), Color.rgb(244,246,246),
+        Color.rgb(184,194,197), Color.rgb(52,61,64), Color.rgb(78,86,88), Color.rgb(129,138,140))
+    private val night = Palette(Color.rgb(8,11,9), Color.rgb(23,28,25), Color.rgb(129,217,107),
+        Color.rgb(117,169,107), Color.rgb(23,39,27), Color.rgb(57,75,56), Color.rgb(98,120,93))
+    // Open-font approximation of the period's neo-grotesque typography; not claimed OEM.
+    private val regularFont by lazy { runCatching { Typeface.createFromAsset(activity.assets, "fonts/LiberationSans-Regular.ttf") }.getOrDefault(Typeface.SANS_SERIF) }
+    private val boldFont by lazy { runCatching { Typeface.createFromAsset(activity.assets, "fonts/LiberationSans-Bold.ttf") }
+        .getOrDefault(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)) }
     private var palette = night
     private var page = Page.HOME
     private var projection = false
@@ -56,10 +65,18 @@ internal class BvLauncherUi(
     private var lastPanelKey: String? = null
     private var lastChromeKey: String? = null
     private var dataStatus: TextView? = null
+    private var geometryStatus: TextView? = null
     private var running = false
     private val ticker = Handler(Looper.getMainLooper())
     private val prefs = activity.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
     private val fuelLog = FuelLog(activity)
+    private val demo: Boolean get() = prefs.getBoolean(Constants.BV_DEMO_VALUES, true)
+    private val linkBands: Boolean get() = prefs.getBoolean(Constants.BV_LINK_BANDS, true)
+    private var demoDsp = prefs.getInt(Constants.BV_DEMO_DSP, 1).coerceIn(1, 3)
+    private var measuredAverage = "—"
+    private data class MetricBinding(val view: TextView, val sample: String, val unit: String, val average: Boolean)
+    private val metricBindings = mutableListOf<MetricBinding>()
+    private val dspProfiles = linkedMapOf<Button, Int>()
     val headerHeight = dp(58)
 
     private val chromeCards = mutableListOf<View>()
@@ -68,7 +85,7 @@ internal class BvLauncherUi(
     private val tabs = linkedMapOf<Page, Button>()
 
     private val rail = column(Gravity.CENTER).apply { setPadding(dp(3), dp(4), dp(3), dp(4)) }
-    private val fuel = column(Gravity.CENTER).apply { setPadding(dp(3), dp(3), dp(3), dp(3)) }
+    private val fuel = column(Gravity.CENTER).apply { setPadding(0, 0, 0, 0) }
     private val footer = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -87,10 +104,9 @@ internal class BvLauncherUi(
     private val collapse = button("BV · Inicio") { onCollapse() }
     private val technicalBack = button("Volver a BV") { onExitTechnical() }
     private val logo = button("BV") { select(Page.APPS) }.apply {
-        textSize = 26f
+        textSize = 24f
         contentDescription = "Abrir aplicaciones"
     }
-    private val fuelAverageValue = chromeLabel("—", 29f, true)
     private val reset = button("Cargar\ntanque") { showRefuelDialog() }.apply {
         contentDescription = "Registrar carga de combustible"
         textSize = 12f
@@ -110,15 +126,15 @@ internal class BvLauncherUi(
             tabs[target] = b
             rail.addView(b, weightedColumn(1f).apply { topMargin = dp(4) })
         }
-        fuel.addView(metric("R. inst.", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
-        fuel.addView(metric("R. prom.", "—", "km/l", valueView = fuelAverageValue), weightedColumn(1f).apply { bottomMargin = dp(4) })
+        fuel.addView(metric("R. inst.", "15.8", "km/L"), weightedColumn(1f).apply { bottomMargin = dp(1) })
+        fuel.addView(metric("R. prom.", "14.5", "km/L", average = true), weightedColumn(1f).apply { bottomMargin = dp(1) })
         fuel.addView(reset, weightedColumn(0.8f))
 
-        // These slots stay explicitly unavailable until the OBD survey establishes support.
-        listOf(Triple("REF", "—", "°C"), Triple("TRANS", "—", "°C"),
-            Triple("VOLT", "—", "V"), Triple("DTC", "—", "códigos"), Triple("ACEITE", "—", "°C"))
-            .forEach { (label, value, unit) ->
-                val indicator = metric(label, value, unit, compact = true).apply {
+        // All displayed mock readings are visual samples; nothing is written to the fuel log.
+        listOf(Triple("MOTOR", "89", "°C"), Triple("TRANS.", "74", "°C"),
+            Triple("VOLT", "13.9", "V"), Triple("DTC", "0", ""), Triple("ACEITE", "96", "°C"))
+            .forEach { (label, sample, unit) ->
+                val indicator = metric(label, sample, unit, compact = true).apply {
                     isClickable = true
                     isFocusable = true
                     contentDescription = "$label. Abrir Diagnostics OBD-II"
@@ -127,22 +143,22 @@ internal class BvLauncherUi(
                     if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, selectable, true) &&
                         selectable.resourceId != 0) foreground = activity.getDrawable(selectable.resourceId)
                 }
-                footer.addView(indicator, weightedRow(1f).apply { marginEnd = dp(4) })
+                footer.addView(indicator, weightedRow(1f).apply { marginEnd = dp(1) })
             }
-        footer.addView(expand, weightedRow(1.2f).apply { marginEnd = dp(4) })
-        val dspCard = column(Gravity.CENTER).apply { setPadding(dp(4), dp(3), dp(4), dp(3)) }
+        footer.addView(expand, weightedRow(1.15f).apply { marginEnd = dp(1) })
+        val dspCard = column(Gravity.CENTER).apply { setPadding(dp(1), dp(1), dp(1), dp(1)) }
         chromeCards.add(dspCard)
-        dspCard.addView(chromeLabel("DSP · perfiles", 11f, false), weightedColumn(0.7f))
+        dspCard.addView(chromeLabel("DSP", 10f, false).apply { maxLines = 1 }, weightedColumn(0.65f))
         val dspButtons = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
         (1..3).forEach { index ->
-            val b = button(index.toString()) {}.apply {
-                isEnabled = false
-                contentDescription = "Perfil DSP $index, pendiente de vinculación al estéreo"
+            val b = button(index.toString()) { selectDemoDsp(index) }.apply {
+                contentDescription = "Perfil DSP $index (demostración visual)"
             }
-            dspButtons.addView(b, weightedRow(1f).apply { marginStart = dp(2); marginEnd = dp(2) })
+            dspProfiles[b] = index
+            dspButtons.addView(b, weightedRow(1f).apply { marginStart = dp(1); marginEnd = dp(1) })
         }
-        dspCard.addView(dspButtons, weightedColumn(1.3f))
-        footer.addView(dspCard, weightedRow(1.8f))
+        dspCard.addView(dspButtons, weightedColumn(1.35f))
+        footer.addView(dspCard, weightedRow(2.2f))
 
         scroll.addView(panelContent, FrameLayout.LayoutParams(-1, -2))
         panel.addView(scroll, FrameLayout.LayoutParams(-1, -1))
@@ -165,8 +181,9 @@ internal class BvLauncherUi(
         val (screenW, screenH) = ProjectionResolutionOptions.screenSize(activity)
         val width = if (root.width >= 64) root.width else maxOf(screenW, screenH).coerceAtLeast(64)
         val height = if (root.height >= 64) root.height else minOf(screenW, screenH).coerceAtLeast(64)
-        return DashboardGeometry.dashboard(width, height, prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, 14),
-            prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, 17))
+        return DashboardGeometry.dashboard(width, height,
+            prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND),
+            prefs.getInt(Constants.BV_BOTTOM_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND), linkBands)
     }
 
     private fun place(view: View, bounds: DashboardGeometry.Box) {
@@ -227,18 +244,24 @@ internal class BvLauncherUi(
         expand.isEnabled = projection && !starting
         if (!technical) root.setBackgroundColor(palette.bg)
         panel.setBackgroundColor(palette.card)
+        rail.setBackgroundColor(palette.bg)
         if (changed || lastChromeKey == null) {
-            chromeCards.forEach { it.background = shape(palette.card, dp(10).toFloat()) }
+            chromeCards.forEach { it.background = bevel(false) }
             chromeText.forEach { (view, strong) -> view.setTextColor(if (strong) palette.text else palette.muted) }
         }
         clock.text = DateFormat.getTimeFormat(activity).format(Date())
-        val chromeKey = "${page.name}/${palette == night}/$projection/$starting"
+        val chromeKey = "${page.name}/${palette == night}/$projection/$starting/$demo/$demoDsp/$linkBands"
         if (chromeKey != lastChromeKey) {
             lastChromeKey = chromeKey
-            buttons.forEach { styleButton(it, (it == logo && page == Page.APPS) || tabs[page] == it) }
+            logo.text = if (demo) "BV\nDEMO" else "BV"
+            logo.contentDescription = if (demo) "BV. Datos ficticios de demostración. Abrir aplicaciones" else "Abrir aplicaciones"
+            dspProfiles.keys.forEach { it.isEnabled = demo }
+            buttons.forEach { styleButton(it, (it == logo && page == Page.APPS) || tabs[page] == it ||
+                (demo && dspProfiles[it] == demoDsp)) }
+            refreshMetrics()
         }
 
-        val key = page.name + "/" + projection + "/" + starting + "/" + (palette == night)
+        val key = page.name + "/" + projection + "/" + starting + "/" + (palette == night) + "/" + demo + "/" + linkBands
         if (panel.visibility == View.VISIBLE && key != lastPanelKey) { lastPanelKey = key; rebuildPanel() }
         updateData()
     }
@@ -246,6 +269,7 @@ internal class BvLauncherUi(
     private fun rebuildPanel() {
         panelContent.removeAllViews()
         dataStatus = null
+        geometryStatus = null
         panelContent.gravity = if (page == Page.HOME) Gravity.CENTER else Gravity.TOP
         when (page) {
             Page.HOME -> {
@@ -268,7 +292,8 @@ internal class BvLauncherUi(
             Page.DATA -> {
                 addText("Datos del vehículo", 21f, true)
                 dataStatus = addText("", 15f)
-                addText("Telemetría OBD-II pendiente de validación.", 13f)
+                addText(if (demo) "DEMO: los valores del tablero son ficticios, no lecturas del vehículo. DSP solo cambia de perfil visual." else "Telemetría OBD-II pendiente de validación.", 13f)
+                addText("Promedio real registrado: $measuredAverage km/L", 13f, true)
                 addAction("Abrir Diagnostics OBD-II") { openObd() }
                 addText("Registro de combustible", 16f, true)
                 addAction("Registrar carga") { showRefuelDialog() }
@@ -285,7 +310,7 @@ internal class BvLauncherUi(
                             (if (it.fullTank) " · lleno" else " · parcial"), 13f)
                     }
                 }
-                addText("El promedio mostrado es el último intervalo entre dos llenados completos.", 12f)
+                addText("El promedio real se calcula entre dos llenados completos. La demostración no altera el historial.", 12f)
             }
             Page.APPS -> {
                 addText("Aplicaciones", 21f, true)
@@ -305,14 +330,36 @@ internal class BvLauncherUi(
             }
             Page.SETTINGS -> {
                 addText("Dimensiones del tablero", 21f, true)
-                addBandSlider("Ancho combustible", Constants.BV_FUEL_BAND_PERCENT, 14, 11, 22)
-                addBandSlider("Alto telemetría", Constants.BV_BOTTOM_BAND_PERCENT, 17, 14, 25)
-                addText("El tamaño visible cambia sin renegociar. Para adaptar el vídeo al nuevo espacio, reconecta AA.", 13f)
-                addAction("Restablecer dimensiones") {
-                    prefs.edit().remove(Constants.BV_FUEL_BAND_PERCENT).remove(Constants.BV_BOTTOM_BAND_PERCENT).apply()
+                addAction(if (linkBands) "16:9 vinculado · separar franjas" else "Franjas independientes · vincular 16:9", true) {
+                    val current = prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND)
+                        .coerceIn(DashboardGeometry.MIN_BAND, DashboardGeometry.MAX_BAND)
+                    prefs.edit().putBoolean(Constants.BV_LINK_BANDS, !linkBands)
+                        .putInt(Constants.BV_FUEL_BAND_PERCENT, current)
+                        .putInt(Constants.BV_BOTTOM_BAND_PERCENT, current).apply()
                     lastPanelKey = null
                     onGeometryChanged()
+                    renderCurrent()
                 }
+                addBandSlider(if (linkBands) "Ambas franjas" else "Ancho combustible", Constants.BV_FUEL_BAND_PERCENT,
+                    DashboardGeometry.DEFAULT_BAND, DashboardGeometry.MIN_BAND, DashboardGeometry.MAX_BAND)
+                if (!linkBands) addBandSlider("Alto telemetría", Constants.BV_BOTTOM_BAND_PERCENT,
+                    DashboardGeometry.DEFAULT_BAND, DashboardGeometry.MIN_BAND, DashboardGeometry.MAX_BAND)
+                geometryStatus = addText("", 13f)
+                addAction("Restablecer 12% y 16:9") {
+                    prefs.edit().remove(Constants.BV_FUEL_BAND_PERCENT).remove(Constants.BV_BOTTOM_BAND_PERCENT)
+                        .putBoolean(Constants.BV_LINK_BANDS, true).apply()
+                    lastPanelKey = null
+                    onGeometryChanged()
+                    renderCurrent()
+                }
+                addAction(if (demo) "DEMO activo · ocultar datos ficticios" else "Activar demostración de valores y DSP") {
+                    prefs.edit().putBoolean(Constants.BV_DEMO_VALUES, !demo).apply()
+                    lastPanelKey = null
+                    lastChromeKey = null
+                    refreshMetrics()
+                    renderCurrent()
+                }
+                addText("Tipografía: Liberation Sans, aproximación libre a la estética de la época. Verde provisional H≈108°.", 12f)
                 addAction("Exportar diagnóstico", false, onExport)
                 addAction("Ajustes técnicos de LibAuto", false, onTechnical)
                 addAction("Launcher original") {
@@ -337,7 +384,9 @@ internal class BvLauncherUi(
                     if (!fromUser) return
                     val percent = minimum + progress
                     value.text = "$label: $percent%"
-                    prefs.edit().putInt(key, percent).apply()
+                    val edit = prefs.edit().putInt(key, percent)
+                    if (linkBands) edit.putInt(Constants.BV_BOTTOM_BAND_PERCENT, percent)
+                    edit.apply()
                     onGeometryChanged()
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -348,6 +397,11 @@ internal class BvLauncherUi(
     }
 
     private fun updateData() {
+        geometryStatus?.let {
+            val g = geometry()
+            it.text = "Área AA: ${g.map.width} × ${g.map.height} px" +
+                (if (linkBands) " · 16:9" else "") + ". Reconecta AA si cambias el formato negociado."
+        }
         val snapshot = IlluminationManager.latestSnapshot
         val light = when (snapshot.detectedNight) {
             true -> "Encendidas · Noche"; false -> "Apagadas · Día"; null -> "Sin lectura válida"
@@ -360,7 +414,28 @@ internal class BvLauncherUi(
 
     private fun refreshFuel() {
         val average = runCatching { FuelStatistics.lastCompleteAverage(fuelLog.entries()) }.getOrNull()
-        fuelAverageValue.text = average?.let { "%.1f".format(Locale.US, it) } ?: "—"
+        measuredAverage = average?.let { "%.1f".format(Locale.US, it) } ?: "—"
+        refreshMetrics()
+    }
+
+    private fun refreshMetrics() {
+        for (metric in metricBindings) {
+            val value = if (demo) metric.sample else if (metric.average) measuredAverage else "—"
+            val display = if (metric.unit.isEmpty()) value else "$value ${metric.unit}"
+            val formatted = SpannableString(display)
+            if (metric.unit.isNotEmpty()) formatted.setSpan(RelativeSizeSpan(0.64f), value.length + 1,
+                display.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            metric.view.text = formatted
+        }
+    }
+
+    private fun selectDemoDsp(index: Int) {
+        if (!demo) return
+        demoDsp = index
+        prefs.edit().putInt(Constants.BV_DEMO_DSP, index).apply()
+        lastChromeKey = null
+        renderCurrent()
+        Toast.makeText(activity, "Perfil DSP $index (solo demostración; no cambia el sonido)", Toast.LENGTH_SHORT).show()
     }
 
     private fun showRefuelDialog() {
@@ -368,31 +443,50 @@ internal class BvLauncherUi(
             Toast.makeText(activity, "No se pudo leer el historial; no se modificará.", Toast.LENGTH_LONG).show()
             return
         }
-        val content = column(Gravity.TOP).apply { setPadding(dp(20), dp(5), dp(20), dp(8)) }
+        val content = column(Gravity.TOP).apply { setPadding(dp(20), dp(5), dp(20), dp(8)); setBackgroundColor(palette.card) }
         fun field(label: String, hintText: String, decimal: Boolean): EditText {
-            content.addView(TextView(activity).apply { text = label; textSize = 14f })
+            content.addView(TextView(activity).apply {
+                text = label; textSize = 14f; typeface = regularFont; setTextColor(palette.muted)
+            })
             return EditText(activity).apply {
                 hint = hintText
                 setSingleLine(true)
                 inputType = InputType.TYPE_CLASS_NUMBER or (if (decimal) InputType.TYPE_NUMBER_FLAG_DECIMAL else 0)
                 textSize = 21f
+                typeface = boldFont
+                setTextColor(palette.text)
+                setHintTextColor(palette.muted)
+                backgroundTintList = ColorStateList.valueOf(palette.edge)
                 content.addView(this, LinearLayout.LayoutParams(-1, -2))
             }
         }
         val liters = field("Litros cargados", "0.00 L", true)
         val amount = field("Importe pagado (MXN)", "0.00", true)
         val km = field("Kilometraje total del auto", existing.lastOrNull()?.let { "Último: ${it.odometerKm} km" } ?: "km", false)
-        val full = CheckBox(activity).apply { text = "Tanque lleno"; isChecked = true }
+        val full = CheckBox(activity).apply {
+            text = "Tanque lleno"; isChecked = true; typeface = regularFont; setTextColor(palette.text)
+            buttonTintList = ColorStateList.valueOf(palette.text)
+        }
         content.addView(full)
         val form = ScrollView(activity).apply { addView(content) }
+        val title = text("Registrar carga de combustible", 21f, true).apply {
+            setTextColor(palette.text)
+            setBackgroundColor(palette.card)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(activity)
-            .setTitle("Registrar carga de combustible")
+            .setCustomTitle(title)
             .setView(form)
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Guardar", null)
             .create()
         dialog.setOnShowListener {
             dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            dialog.window?.setBackgroundDrawable(bevel(false))
+            listOf(android.app.AlertDialog.BUTTON_POSITIVE, android.app.AlertDialog.BUTTON_NEGATIVE).forEach {
+                dialog.getButton(it).apply { setTextColor(palette.text); typeface = boldFont }
+            }
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 try {
                     val entry = FuelStatistics.parse(liters.text.toString(), amount.text.toString(), km.text.toString(),
@@ -423,14 +517,17 @@ internal class BvLauncherUi(
 
     private fun openObd() = openPackage("com.bv.headunit.diagnostics")
 
-    private fun metric(label: String, value: String, unit: String, compact: Boolean = false,
-                       valueView: TextView? = null): LinearLayout {
+    /** No tall spacers: label on one line, value and its smaller unit on one line. */
+    private fun metric(label: String, sample: String, unit: String, compact: Boolean = false,
+                       average: Boolean = false): LinearLayout {
         return column(Gravity.CENTER).apply {
             chromeCards.add(this)
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-            addView(chromeLabel(label, if (compact) 10f else 13f, false), weightedColumn(0.8f))
-            addView(valueView ?: chromeLabel(value, if (compact) 24f else 29f, true), weightedColumn(1.4f))
-            addView(chromeLabel(unit, if (compact) 10f else 12f, false), weightedColumn(0.7f))
+            setPadding(dp(1), dp(1), dp(1), dp(1))
+            val title = chromeLabel(label, if (compact) 11f else 13f, false).apply { maxLines = 1 }
+            val value = chromeLabel("—", if (compact) 25f else 29f, true).apply { maxLines = 1 }
+            metricBindings.add(MetricBinding(value, sample, unit, average))
+            addView(title, weightedColumn(0.7f))
+            addView(value, weightedColumn(1.3f))
         }
     }
 
@@ -468,7 +565,7 @@ internal class BvLauncherUi(
     private fun text(value: String, size: Float, bold: Boolean = false) = TextView(activity).apply {
         this.text = value; textSize = size; gravity = Gravity.CENTER
         includeFontPadding = false
-        if (bold) setTypeface(typeface, Typeface.BOLD)
+        typeface = if (bold) boldFont else regularFont
         maxLines = 2
     }
     private fun chromeLabel(value: String, size: Float, bold: Boolean): TextView =
@@ -480,15 +577,20 @@ internal class BvLauncherUi(
     private fun button(label: String, register: Boolean, action: () -> Unit): Button =
         Button(activity).apply {
             text = label; isAllCaps = false; textSize = 12f
+            typeface = boldFont; includeFontPadding = false; maxLines = 2
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
-            setPadding(dp(2), 0, dp(2), 0)
+            setPadding(dp(1), 0, dp(1), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(8, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             setOnClickListener { action() }
         }.also { if (register) buttons.add(it) }
-    private fun shape(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
+    private fun bevel(selected: Boolean): Drawable = BvBevelDrawable(
+        if (selected) palette.accent else palette.card,
+        if (selected) palette.text else palette.edge, palette.highlight,
+        dp(7).toFloat().coerceAtLeast(2f), dp(1).toFloat().coerceAtLeast(1f))
     private fun styleButton(button: Button, selected: Boolean) {
         button.backgroundTintList = null
-        button.background = shape(if (selected) palette.accent else palette.card, dp(8).toFloat())
-        button.setTextColor(if (!button.isEnabled) palette.muted else if (selected) palette.onAccent else palette.text)
+        button.background = bevel(selected)
+        button.setTextColor(if (button.isEnabled) palette.text else palette.muted)
         button.alpha = if (button.isEnabled) 1f else 0.62f
     }
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density + 0.5f).toInt()
