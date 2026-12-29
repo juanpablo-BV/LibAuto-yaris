@@ -9,7 +9,7 @@ internal object DashboardGeometry {
         val bottom: Int get() = top + height
     }
 
-    data class Dashboard(val rail: Box, val map: Box, val side: Box, val telemetry: Box, val footer: Box, val logo: Box)
+    data class Dashboard(val rail: Box, val map: Box, val panel: Box, val telemetry: Box, val footer: Box, val logo: Box)
 
     fun dashboard(width: Int, height: Int, fuelPercent: Int = 14, bottomPercent: Int = 17): Dashboard {
         require(width >= 64 && height >= 64)
@@ -17,12 +17,13 @@ internal object DashboardGeometry {
         val footerTop = (height * (100 - bottomPercent.coerceIn(14, 25)) / 100.0).roundToInt()
         val railRight = (width * 0.095).roundToInt()
         val telemetryLeft = (width * (100 - fuelPercent.coerceIn(11, 22)) / 100.0).roundToInt()
-        val sideLeft = railRight + ((telemetryLeft - railRight) * 0.63).roundToInt()
         val bodyHeight = footerTop - gap * 2
         return Dashboard(
             rail = Box(gap, gap, railRight - gap * 2, bodyHeight),
-            map = Box(railRight, gap, sideLeft - railRight - gap, bodyHeight),
-            side = Box(sideLeft, gap, telemetryLeft - sideLeft - gap, bodyHeight),
+            // AA owns its own navigation rail, map, messages and media. It occupies
+            // the entire body on Home; the native rail and menu are alternate views.
+            map = Box(gap, gap, telemetryLeft - gap * 2, bodyHeight),
+            panel = Box(railRight, gap, telemetryLeft - railRight - gap, bodyHeight),
             telemetry = Box(telemetryLeft, gap, width - telemetryLeft - gap, bodyHeight),
             footer = Box(gap, footerTop, telemetryLeft - gap * 2, height - footerTop - gap),
             logo = Box(telemetryLeft, footerTop, width - telemetryLeft - gap, height - footerTop - gap)

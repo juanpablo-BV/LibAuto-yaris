@@ -68,7 +68,6 @@ internal class BvLauncherUi(
     private val tabs = linkedMapOf<Page, Button>()
 
     private val rail = column(Gravity.CENTER).apply { setPadding(dp(3), dp(4), dp(3), dp(4)) }
-    private val side = column(Gravity.TOP)
     private val fuel = column(Gravity.CENTER).apply { setPadding(dp(3), dp(3), dp(3), dp(3)) }
     private val footer = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -81,16 +80,12 @@ internal class BvLauncherUi(
     }
     private val panelContent = column(Gravity.CENTER).apply { setPadding(dp(12), dp(9), dp(12), dp(9)) }
     private val clock = chromeLabel("", 14f, true)
-    private val connection = chromeLabel("", 19f, true)
-    private val notice = chromeLabel("", 12f, false)
-    private val mediaTitle = chromeLabel("Android Auto", 16f, true)
-    private val mediaDetail = chromeLabel("Audio del teléfono", 12f, false)
-    private val expand = button("Ampliar AA") { select(Page.HOME); onExpand() }
+    private val expand = button("Ampliar\nAA") { select(Page.HOME); onExpand() }.apply {
+        contentDescription = "Ampliar Android Auto a pantalla completa"
+        textSize = 13f
+    }
     private val collapse = button("BV · Inicio") { onCollapse() }
     private val technicalBack = button("Volver a BV") { onExitTechnical() }
-    private val previous = button("⏮", onPrevious).apply { contentDescription = "Anterior" }
-    private val playPause = button("⏯", onPlayPause).apply { contentDescription = "Reproducir o pausar" }
-    private val next = button("⏭", onNext).apply { contentDescription = "Siguiente" }
     private val logo = button("BV") { select(Page.APPS) }.apply {
         textSize = 26f
         contentDescription = "Abrir aplicaciones"
@@ -115,30 +110,6 @@ internal class BvLauncherUi(
             tabs[target] = b
             rail.addView(b, weightedColumn(1f).apply { topMargin = dp(4) })
         }
-        val notices = column(Gravity.CENTER).apply { setPadding(dp(7), dp(5), dp(7), dp(5)) }
-        chromeCards.add(notices)
-        notices.addView(chromeLabel("Avisos", 12f, false), weightedColumn(0.6f))
-        notices.addView(connection, weightedColumn(1f))
-        notices.addView(notice, weightedColumn(1f))
-        notices.addView(expand, weightedColumn(0.9f))
-        side.addView(notices, weightedColumn(0.39f).apply { bottomMargin = dp(5) })
-
-        val media = column(Gravity.CENTER).apply { setPadding(dp(7), dp(4), dp(7), dp(4)) }
-        chromeCards.add(media)
-        media.addView(chromeLabel("♪", 42f, true), weightedColumn(1.7f))
-        media.addView(mediaTitle, weightedColumn(0.8f))
-        media.addView(mediaDetail, weightedColumn(0.7f))
-        val transportControls = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        listOf(previous, playPause, next).forEach {
-            it.textSize = 23f
-            transportControls.addView(it, weightedRow(1f).apply { marginStart = dp(2); marginEnd = dp(2) })
-        }
-        media.addView(transportControls, weightedColumn(1.15f))
-        side.addView(media, weightedColumn(0.61f))
-
         fuel.addView(metric("R. inst.", "—", "km/l"), weightedColumn(1f).apply { bottomMargin = dp(4) })
         fuel.addView(metric("R. prom.", "—", "km/l", valueView = fuelAverageValue), weightedColumn(1f).apply { bottomMargin = dp(4) })
         fuel.addView(reset, weightedColumn(0.8f))
@@ -158,6 +129,7 @@ internal class BvLauncherUi(
                 }
                 footer.addView(indicator, weightedRow(1f).apply { marginEnd = dp(4) })
             }
+        footer.addView(expand, weightedRow(1.2f).apply { marginEnd = dp(4) })
         val dspCard = column(Gravity.CENTER).apply { setPadding(dp(4), dp(3), dp(4), dp(3)) }
         chromeCards.add(dspCard)
         dspCard.addView(chromeLabel("DSP · perfiles", 11f, false), weightedColumn(0.7f))
@@ -176,7 +148,6 @@ internal class BvLauncherUi(
         panel.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         root.addView(panel, FrameLayout.LayoutParams(1, 1))
         root.addView(rail, FrameLayout.LayoutParams(1, 1))
-        root.addView(side, FrameLayout.LayoutParams(1, 1))
         root.addView(fuel, FrameLayout.LayoutParams(1, 1))
         root.addView(footer, FrameLayout.LayoutParams(1, 1))
         root.addView(logo, FrameLayout.LayoutParams(1, 1))
@@ -221,8 +192,8 @@ internal class BvLauncherUi(
         projection = hasProjection; starting = connecting
         full = hasProjection && fullscreen; technical = inTechnical
         val g = geometry()
-        place(rail, g.rail); place(side, g.side); place(fuel, g.telemetry)
-        place(footer, g.footer); place(logo, g.logo); place(panel, g.map)
+        place(rail, g.rail); place(fuel, g.telemetry)
+        place(footer, g.footer); place(logo, g.logo); place(panel, g.panel)
         renderCurrent()
     }
 
@@ -246,27 +217,21 @@ internal class BvLauncherUi(
         palette = nextPalette
         if (changed) lastPanelKey = null
         val dashboard = !full && !technical
-        listOf(rail, side, fuel, footer, logo).forEach { it.visibility = if (dashboard) View.VISIBLE else View.GONE }
-        panel.visibility = if (dashboard && (!projection || page != Page.HOME)) View.VISIBLE else View.GONE
+        listOf(fuel, footer, logo).forEach { it.visibility = if (dashboard) View.VISIBLE else View.GONE }
+        val nativeMenu = dashboard && (!projection || page != Page.HOME)
+        // The phone supplies all AA chrome on Home. The BV rail only appears in native pages.
+        rail.visibility = if (nativeMenu) View.VISIBLE else View.GONE
+        panel.visibility = if (nativeMenu) View.VISIBLE else View.GONE
         collapse.visibility = if (full && !technical) View.VISIBLE else View.GONE
         technicalBack.visibility = if (technical) View.VISIBLE else View.GONE
-        expand.visibility = if (projection && !full && !technical) View.VISIBLE else View.GONE
+        expand.isEnabled = projection && !starting
         if (!technical) root.setBackgroundColor(palette.bg)
         panel.setBackgroundColor(palette.card)
         if (changed || lastChromeKey == null) {
             chromeCards.forEach { it.background = shape(palette.card, dp(10).toFloat()) }
             chromeText.forEach { (view, strong) -> view.setTextColor(if (strong) palette.text else palette.muted) }
         }
-        connection.text = when {
-            starting -> "Conectando AA"
-            projection -> "AA conectado"
-            else -> "Sin teléfono"
-        }
-        notice.text = if (projection) "Avisos del teléfono dentro de AA" else "Conecta tu teléfono"
-        mediaTitle.text = if (projection) "Android Auto" else "Sin reproducción"
-        mediaDetail.text = if (projection) "Control multimedia" else "Selecciona una fuente de audio"
         clock.text = DateFormat.getTimeFormat(activity).format(Date())
-        listOf(previous, playPause, next).forEach { it.isEnabled = projection && !starting }
         val chromeKey = "${page.name}/${palette == night}/$projection/$starting"
         if (chromeKey != lastChromeKey) {
             lastChromeKey = chromeKey
@@ -290,6 +255,11 @@ internal class BvLauncherUi(
             }
             Page.SOUND -> {
                 addText("Fuentes de sonido", 21f, true)
+                if (projection && !starting) {
+                    addAction("AA · Anterior") { onPrevious() }
+                    addAction("AA · Reproducir / pausar") { onPlayPause() }
+                    addAction("AA · Siguiente") { onNext() }
+                }
                 addAction("Radio FM") { openPackage("com.nwd.radio") }
                 addAction("Música Bluetooth") { openPackage("com.nwd.bt.music") }
                 addAction("Ecualizador / DSP") { openPackage("com.nwd.audioset") }

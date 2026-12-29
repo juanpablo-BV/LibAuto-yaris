@@ -11,8 +11,8 @@ android {
         applicationId "com.bv.libauto.yaris"
         minSdk 26
         targetSdk 35
-        versionCode 12
-        versionName "0.12-bv-launcher-0.3.1"
+        versionCode 13
+        versionName "0.13-bv-launcher-0.3.2"
         setProperty("archivesBaseName", "LibAuto")
 
         ndk {
