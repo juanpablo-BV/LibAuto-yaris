@@ -1,4 +1,4 @@
-# BV Launcher 0.3.3 — compact, 16:9-linked dashboard and visual demonstration
+# BV Launcher 0.3.4 — configurable nighttime illumination
 
 ## Layout and projection
 
@@ -9,7 +9,7 @@
 
 ## Appearance and provisional values
 
-- Original beveled graphite surfaces with inward-fading reflections, solid borders and small gutters. White data in daylight, green #81D96B (H≈108°, provisional) at night using the existing effective illumination signal.
+- Original beveled graphite surfaces with inward-fading reflections, solid borders and small gutters. White data in daylight. In Settings > Iluminación > Color nocturno, choose white (default) or a customizable pale-yellow-to-lime-green ramp with independent intensity (65–100%), visible preview and exact RGB hex. The user can tune against the physical buttons. Save persists locally; cancellation preserves the previous selection. When the lights switch, the existing effective illumination signal applies the user's night palette. The selector does not touch the MCU, AA protocol, video geometry or session state.
 - Unmodified Liberation Sans Regular/Bold bundled with the SIL OFL license (open approximation of the period's neo-grotesque typography; **not** confirmed Toyota OEM font).
 - Demo enabled by default, visibly labelled BV / DEMO. R.inst 15.8 km/L, R.prom 14.5 km/L, motor 89°C, trans 74°C, volt 13.9V, DTC 0 and oil 96°C are illustrative strings only, not measured or recorded. Disable DEMO in Ajustes to display unavailable markers; recorded, measured full-to-full average can then appear. Until validated, even a simulated zero DTC cannot assert vehicle health.
 - DSP presets 1–3 can select and highlight a **simulated** profile in demo mode (toast confirms it does not change sound). No actual vendor DSP command has been established; disabled in non-demo mode. Native DSP app remains accessible via Audio.
@@ -24,7 +24,7 @@
 
 1. Check install, both bands at 12%, full AA and mini view, all touch edges, no clipped controls.
 2. Change linked band setting 10–20%, confirm equal proportions, then unlink and test independent adjustment. Reconnect to re-negotiate if necessary. Test fallback if phone rejects margins.
-3. Cycle the vehicle lights, confirm white / green on BV data and independently verify map mode.
+3. Cycle the vehicle lights: confirm white day data, white or customized night data, the persisted selected color, and independently verify map mode. Try the preview even during daylight; Cancel preserves the old selection. Confirm AA stays connected when saving a color.
 4. Check DEMO label and sample values; turn DEMO off, confirm no fake vehicle values are shown. Test three simulated DSP choices, verify they do not claim actual audio changes.
 5. Tap mechanical cards, confirm Diagnostics opens, navigate BV app drawer and back to AA. Enter only authorized test fuel records while parked; export and check history / average.
 6. Verify debug signature before reinstall; back up fuel history before uninstalling.

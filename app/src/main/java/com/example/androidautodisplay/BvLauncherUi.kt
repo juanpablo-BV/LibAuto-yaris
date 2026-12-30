@@ -5,6 +5,8 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.content.res.ColorStateList
 import android.text.SpannableString
 import android.text.Spanned
@@ -23,6 +25,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -50,13 +54,13 @@ internal class BvLauncherUi(
         val accent: Int, val edge: Int, val highlight: Int)
     private val day = Palette(Color.rgb(18,21,22), Color.rgb(39,42,44), Color.rgb(244,246,246),
         Color.rgb(184,194,197), Color.rgb(52,61,64), Color.rgb(78,86,88), Color.rgb(129,138,140))
-    private val night = Palette(Color.rgb(8,11,9), Color.rgb(23,28,25), Color.rgb(129,217,107),
-        Color.rgb(117,169,107), Color.rgb(23,39,27), Color.rgb(57,75,56), Color.rgb(98,120,93))
+    private val nightBase = Palette(Color.rgb(8,11,12), Color.rgb(23,27,28), NightColorRamp.WHITE,
+        Color.rgb(174,181,184), Color.rgb(34,40,42), Color.rgb(56,64,66), Color.rgb(89,100,104))
     // Open-font approximation of the period's neo-grotesque typography; not claimed OEM.
     private val regularFont by lazy { runCatching { Typeface.createFromAsset(activity.assets, "fonts/LiberationSans-Regular.ttf") }.getOrDefault(Typeface.SANS_SERIF) }
     private val boldFont by lazy { runCatching { Typeface.createFromAsset(activity.assets, "fonts/LiberationSans-Bold.ttf") }
         .getOrDefault(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)) }
-    private var palette = night
+    private var palette = nightBase
     private var page = Page.HOME
     private var projection = false
     private var starting = false
@@ -72,6 +76,11 @@ internal class BvLauncherUi(
     private val fuelLog = FuelLog(activity)
     private val demo: Boolean get() = prefs.getBoolean(Constants.BV_DEMO_VALUES, true)
     private val linkBands: Boolean get() = prefs.getBoolean(Constants.BV_LINK_BANDS, true)
+    private val customNight: Boolean get() = prefs.getBoolean(Constants.BV_NIGHT_CUSTOM, false)
+    private val nightPosition: Int get() = prefs.getInt(Constants.BV_NIGHT_COLOR_POSITION, NightColorRamp.DEFAULT_POSITION)
+        .coerceIn(0, NightColorRamp.POSITION_MAX)
+    private val nightIntensity: Int get() = prefs.getInt(Constants.BV_NIGHT_COLOR_INTENSITY, NightColorRamp.DEFAULT_INTENSITY)
+        .coerceIn(NightColorRamp.MIN_INTENSITY, 100)
     private var demoDsp = prefs.getInt(Constants.BV_DEMO_DSP, 1).coerceIn(1, 3)
     private var measuredAverage = "—"
     private data class MetricBinding(val view: TextView, val sample: String, val unit: String, val average: Boolean)
@@ -229,7 +238,8 @@ internal class BvLauncherUi(
     private fun refreshDynamic() { renderCurrent() }
 
     private fun renderCurrent() {
-        val nextPalette = if (IlluminationManager.latestSnapshot.effectiveNight == false) day else night
+        val nightMode = IlluminationManager.latestSnapshot.effectiveNight != false
+        val nextPalette = if (nightMode) nightPalette(customNight, nightPosition, nightIntensity) else day
         val changed = palette != nextPalette
         palette = nextPalette
         if (changed) lastPanelKey = null
@@ -250,7 +260,7 @@ internal class BvLauncherUi(
             chromeText.forEach { (view, strong) -> view.setTextColor(if (strong) palette.text else palette.muted) }
         }
         clock.text = DateFormat.getTimeFormat(activity).format(Date())
-        val chromeKey = "${page.name}/${palette == night}/$projection/$starting/$demo/$demoDsp/$linkBands"
+        val chromeKey = "${page.name}/$nightMode/${palette.text}/$projection/$starting/$demo/$demoDsp/$linkBands"
         if (chromeKey != lastChromeKey) {
             lastChromeKey = chromeKey
             logo.text = if (demo) "BV\nDEMO" else "BV"
@@ -261,7 +271,7 @@ internal class BvLauncherUi(
             refreshMetrics()
         }
 
-        val key = page.name + "/" + projection + "/" + starting + "/" + (palette == night) + "/" + demo + "/" + linkBands
+        val key = page.name + "/" + projection + "/" + starting + "/" + nightMode + "/" + palette.text + "/" + demo + "/" + linkBands
         if (panel.visibility == View.VISIBLE && key != lastPanelKey) { lastPanelKey = key; rebuildPanel() }
         updateData()
     }
@@ -329,6 +339,10 @@ internal class BvLauncherUi(
                 }
             }
             Page.SETTINGS -> {
+                addText("Iluminación", 21f, true)
+                val currentNight = if (customNight) NightColorRamp.hex(NightColorRamp.colorAt(nightPosition, nightIntensity)) else "Blanco"
+                addAction("Color nocturno · $currentNight", true) { showNightColorDialog() }
+                addText("De día siempre blanco. Solo cambia la interfaz BV, no Android Auto ni el MCU.", 12f)
                 addText("Dimensiones del tablero", 21f, true)
                 addAction(if (linkBands) "16:9 vinculado · separar franjas" else "Franjas independientes · vincular 16:9", true) {
                     val current = prefs.getInt(Constants.BV_FUEL_BAND_PERCENT, DashboardGeometry.DEFAULT_BAND)
@@ -359,7 +373,7 @@ internal class BvLauncherUi(
                     refreshMetrics()
                     renderCurrent()
                 }
-                addText("Tipografía: Liberation Sans, aproximación libre a la estética de la época. Verde provisional H≈108°.", 12f)
+                addText("Tipografía: Liberation Sans, aproximación libre a la estética de la época.", 12f)
                 addAction("Exportar diagnóstico", false, onExport)
                 addAction("Ajustes técnicos de LibAuto", false, onTechnical)
                 addAction("Launcher original") {
@@ -370,6 +384,145 @@ internal class BvLauncherUi(
             }
         }
         scroll.scrollTo(0, 0)
+    }
+
+    /** Night palette is entirely local to BV; selected color does not change the AA stream. */
+    private fun nightPalette(custom: Boolean, position: Int, intensity: Int): Palette {
+        if (!custom) return nightBase
+        val fg = NightColorRamp.colorAt(position, intensity)
+        fun tint(base: Int, fraction: Double) = NightColorRamp.mix(base, fg, fraction)
+        return nightBase.copy(text = fg,
+            muted = NightColorRamp.mix(nightBase.bg, fg, 0.82),
+            accent = tint(nightBase.accent, 0.08),
+            edge = tint(nightBase.edge, 0.12),
+            highlight = tint(nightBase.highlight, 0.15))
+    }
+
+    private fun showNightColorDialog() {
+        var custom = customNight
+        var position = nightPosition
+        var intensity = nightIntensity
+        val neutral = nightBase
+        val content = column(Gravity.TOP).apply {
+            setPadding(dp(16), dp(2), dp(16), dp(8))
+            setBackgroundColor(neutral.card)
+        }
+        fun label(message: String, size: Float = 13f, bold: Boolean = false) = text(message, size, bold).apply {
+            setTextColor(neutral.text)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            maxLines = 2
+        }
+        val mode = RadioGroup(activity).apply { orientation = RadioGroup.HORIZONTAL }
+        val whiteMode = RadioButton(activity).apply {
+            id = View.generateViewId(); text = "Blanco"; typeface = regularFont
+            setTextColor(neutral.text); buttonTintList = ColorStateList.valueOf(neutral.text)
+        }
+        val customMode = RadioButton(activity).apply {
+            id = View.generateViewId(); text = "Personalizado"; typeface = regularFont
+            setTextColor(neutral.text); buttonTintList = ColorStateList.valueOf(neutral.text)
+        }
+        mode.addView(whiteMode, RadioGroup.LayoutParams(0, -2, 1f))
+        mode.addView(customMode, RadioGroup.LayoutParams(0, -2, 1.3f))
+        mode.check(if (custom) customMode.id else whiteMode.id)
+        content.addView(mode, LinearLayout.LayoutParams(-1, -2))
+
+        val preview = text("MOTOR  89°C     ·     VOLT  13.9 V", 18f, true)
+        content.addView(preview, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(4) })
+        val hex = label("", 13f, true)
+        content.addView(hex, LinearLayout.LayoutParams(-1, dp(24)))
+        val customArea = column(Gravity.TOP)
+        val toneLabel = label("Amarillo pálido  ←→  Verde limón")
+        customArea.addView(toneLabel)
+        val toneThumb = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setSize(dp(20), dp(20))
+            setColor(NightColorRamp.colorAt(position, intensity))
+            setStroke(dp(2).coerceAtLeast(1), NightColorRamp.WHITE)
+        }
+        val tone = SeekBar(activity).apply {
+            max = NightColorRamp.POSITION_MAX
+            progress = position
+            contentDescription = "Tono nocturno, de amarillo pálido a verde limón"
+            progressTintList = null
+            progressBackgroundTintList = null
+            progressDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, NightColorRamp.stops()).apply {
+                cornerRadius = dp(8).toFloat()
+                setSize(dp(240), dp(14))
+            }
+            thumbTintList = null
+            thumb = toneThumb
+            splitTrack = false
+            setPadding(dp(14), 0, dp(14), 0)
+        }
+        customArea.addView(tone, LinearLayout.LayoutParams(-1, dp(34)))
+        val intensityLabel = label("")
+        customArea.addView(intensityLabel)
+        val strength = SeekBar(activity).apply {
+            max = 100 - NightColorRamp.MIN_INTENSITY
+            progress = intensity - NightColorRamp.MIN_INTENSITY
+            contentDescription = "Intensidad del tono nocturno"
+        }
+        customArea.addView(strength, LinearLayout.LayoutParams(-1, dp(34)))
+        content.addView(customArea, LinearLayout.LayoutParams(-1, -2))
+
+        fun updatePreview() {
+            val sample = nightPalette(custom, position, intensity)
+            preview.setTextColor(sample.text)
+            preview.background = BvBevelDrawable(sample.card, sample.edge, sample.highlight,
+                dp(7).toFloat().coerceAtLeast(2f), dp(1).toFloat().coerceAtLeast(1f))
+            hex.text = "Vista previa · ${NightColorRamp.hex(sample.text)}"
+            intensityLabel.text = "Intensidad: $intensity%"
+            customArea.visibility = if (custom) View.VISIBLE else View.GONE
+            toneThumb.setColor(NightColorRamp.colorAt(position, intensity))
+            strength.progressTintList = ColorStateList.valueOf(sample.text)
+            strength.thumbTintList = ColorStateList.valueOf(sample.text)
+        }
+        mode.setOnCheckedChangeListener { _, checkedId ->
+            custom = checkedId == customMode.id
+            updatePreview()
+        }
+        fun listen(bar: SeekBar, onProgress: (Int) -> Unit) {
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) { onProgress(progress); updatePreview() }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }
+        listen(tone) { position = it }
+        listen(strength) { intensity = it + NightColorRamp.MIN_INTENSITY }
+        updatePreview()
+
+        val form = ScrollView(activity).apply {
+            addView(content)
+            setBackgroundColor(neutral.card)
+        }
+        val title = label("Color de iluminación nocturna", 19f, true).apply {
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+            setBackgroundColor(neutral.card)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(activity)
+            .setCustomTitle(title)
+            .setView(form)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar") { _, _ ->
+                prefs.edit().putBoolean(Constants.BV_NIGHT_CUSTOM, custom)
+                    .putInt(Constants.BV_NIGHT_COLOR_POSITION, position)
+                    .putInt(Constants.BV_NIGHT_COLOR_INTENSITY, intensity).apply()
+                lastPanelKey = null
+                lastChromeKey = null
+                // Appearance only: no connection refresh, geometry change or AA restart.
+                renderCurrent()
+            }
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(ColorDrawable(neutral.card))
+            listOf(android.app.AlertDialog.BUTTON_NEGATIVE, android.app.AlertDialog.BUTTON_POSITIVE).forEach {
+                dialog.getButton(it).apply { setTextColor(neutral.text); typeface = boldFont }
+            }
+        }
+        dialog.show()
     }
 
     private fun addBandSlider(label: String, key: String, default: Int, minimum: Int, maximum: Int) {
