@@ -40,7 +40,10 @@ internal object FuelStatistics {
 
 /** Local append-only fill history. Never clears previous records when a tank is reset. */
 internal class FuelLog(context: Context) {
-    private val prefs = context.getSharedPreferences("bv_fuel_history", Context.MODE_PRIVATE)
+    private val original = context.getSharedPreferences("bv_fuel_history", Context.MODE_PRIVATE)
+    private val launcher = context.getSharedPreferences(Constants.PROJECTION_PREFS, Context.MODE_PRIVATE)
+    // Once restored, history lives with the settings so one commit replaces both.
+    private val prefs get() = if (launcher.contains(key)) launcher else original
     private val key = "entries_v1"
     fun entries(): List<FuelEntry> {
         val array = JSONArray(prefs.getString(key, "[]") ?: "[]")
@@ -56,12 +59,37 @@ internal class FuelLog(context: Context) {
         require(previous.lastOrNull()?.let { entry.odometerKm >= it.odometerKm } ?: true) {
             "El kilometraje no puede ser inferior al último registro."
         }
+        check(prefs.edit().putString(key, json(previous + entry)).commit()) { "No se pudo guardar la carga." }
+    }
+
+    fun snapshot() = LauncherBackup(launcher.all.filterKeys { it in LauncherBackup.keys }
+        .mapValues { requireNotNull(it.value) }, entries())
+
+    fun restore(backup: LauncherBackup) {
+        backup.restore(snapshot(), launcher.contains(key), ::write)
+    }
+
+    private fun write(backup: LauncherBackup, includeHistory: Boolean): Boolean {
+        val edit = launcher.edit()
+        LauncherBackup.keys.forEach { edit.remove(it) }
+        backup.settings.forEach { (name, value) ->
+            when (value) {
+                is Int -> edit.putInt(name, value)
+                is String -> edit.putString(name, value)
+                is Boolean -> edit.putBoolean(name, value)
+            }
+        }
+        if (includeHistory) edit.putString(key, json(backup.fuel)) else edit.remove(key)
+        return edit.commit()
+    }
+
+    private fun json(entries: List<FuelEntry>): String {
         val array = JSONArray()
-        (previous + entry).forEach {
+        entries.forEach {
             array.put(JSONObject().put("timeMs", it.timeMs).put("liters", it.liters)
                 .put("costCents", it.costCents).put("odometerKm", it.odometerKm).put("fullTank", it.fullTank))
         }
-        check(prefs.edit().putString(key, array.toString()).commit()) { "No se pudo guardar la carga." }
+        return array.toString()
     }
 
     fun csv(): String = buildString {

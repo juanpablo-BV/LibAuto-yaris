@@ -43,6 +43,7 @@ internal class BvLauncherUi(
     private val onTechnical: () -> Unit,
     private val onExitTechnical: () -> Unit,
     private val onExport: () -> Unit,
+    private val backups: BackupActions,
     private val onHome: () -> Unit,
     private val onGeometryChanged: () -> Unit,
     private val onPrevious: () -> Unit,
@@ -203,6 +204,13 @@ internal class BvLauncherUi(
             leftMargin = bounds.left
             topMargin = bounds.top
         }
+    }
+
+    fun reloadBackup() {
+        demoDsp = prefs.getInt(Constants.BV_DEMO_DSP, 1).coerceIn(1, 3)
+        lastPanelKey = null
+        lastChromeKey = null
+        refreshFuel()
     }
 
     fun start() {
@@ -374,6 +382,10 @@ internal class BvLauncherUi(
                     renderCurrent()
                 }
                 addText("Tipografía: Liberation Sans, aproximación libre a la estética de la época.", 12f)
+                addText("Respaldo de datos", 21f, true)
+                addText("Guarda el archivo fuera de la aplicación. Contiene ajustes e historial sin cifrar.", 12f)
+                addAction("Crear respaldo", action = backups::export)
+                addAction("Validar y restaurar respaldo", action = backups::importFile)
                 addAction("Exportar diagnóstico", false, onExport)
                 addAction("Ajustes técnicos de LibAuto", false, onTechnical)
                 addAction("Launcher original") {

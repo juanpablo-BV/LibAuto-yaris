@@ -1,0 +1,9 @@
+# Desarrollo de BV Launcher
+
+- Trabaja en una rama independiente desde el commit acordado. Nunca escribas en main ni en la rama base. Presenta un PR con pruebas, limitaciones y riesgos. La fusión es manual.
+- Conserva el ID `com.bv.libauto.yaris`, minSdk 26, las variantes compatibility y play, ARM64 y ARMv7. Incrementa versionCode para actualizar. No cambies SDK, NDK, Gradle ni el baseline de vcpkg sin una solicitud explícita.
+- Mantén la negociación, relación de aspecto, márgenes, geometría y transformación táctil de Android Auto. Conserva la iluminación automática, el selector nocturno y el modo de demostración. No escribas en ECU, MCU, DSP ni OBD.
+- Respeta el historial de combustible y la compatibilidad de respaldos. Valida versión, límites, tipos e integridad antes de escribir. Requiere confirmación. No registres datos personales, archivos de respaldo ni credenciales.
+- Separa el APK de prueba de la firma permanente. Sigue docs/bv-035.md. No generes ni solicites claves reales, no uses secretos en compilaciones o PR y nunca publiques una firma diferente. Solo el propietario autoriza la firma mediante bv-signing.
+- Usa JDK 17 y el wrapper del proyecto. En la nube carga /workspace/libauto-env.sh si existe. Ejecuta `./gradlew :app:testCompatibilityDebugUnitTest :app:assembleCompatibilityDebug` y `bash scripts/test-bv-signing.sh app/build/outputs/apk/compatibility/debug/LibAuto-compatibility-debug.apk`. Comprueba ambas ABI, firma y contenido. Si cambia la distribución, compila también :app:assembleCompatibilityRelease y valida los workflows con actionlint. No ejecutes dos compilaciones nativas simultáneas en el mismo directorio.
+- Distingue las pruebas de escritorio de la instalación y las pruebas en la unidad real. Nunca prometas recuperación sin una vía verificada. No desinstales ni borres datos del usuario.

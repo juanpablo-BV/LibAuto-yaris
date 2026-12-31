@@ -1,0 +1,21 @@
+name: Prepare Android and native toolchain
+description: Install the shared BV Launcher build prerequisites
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - shell: bash
+      run: |
+        echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+        sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+        (set +o pipefail; yes | "$sdk" --licenses >/dev/null)
+        "$sdk" platform-tools "platforms;android-35" "build-tools;35.0.0" "build-tools;34.0.0" "ndk;25.1.8937393" "cmake;3.22.1"
+        sudo apt-get update
+        sudo apt-get install -y autoconf autoconf-archive automake libtool pkg-config
+        git clone --filter=blob:none --no-checkout https://github.com/microsoft/vcpkg.git third_party/vcpkg
+        git -C third_party/vcpkg checkout 64e1fbee7d9f40eab5d112aaff648c4dcffe9e47
+        third_party/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+        mkdir -p third_party/vcpkg-bincache
