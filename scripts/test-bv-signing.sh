@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Exercise the exact signing path with the disposable Android debug identity.
+umask 077
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+# Verify the actual debug APK without accessing Gradle's private signing key.
+if bash scripts/verify-bv.sh "$1" >"$tmp/debug.log" 2>&1; then
+    echo 'Debug certificate accepted as permanent' >&2
+    exit 1
+fi
+grep -Fxq 'Unexpected signing certificate' "$tmp/debug.log" || { cat "$tmp/debug.log" >&2; exit 1; }
+echo 'Debug signature rejected before publication'
+
+# Exercise the signing script with an isolated one-day test identity.
 export BV_STORE_PASSWORD=android BV_KEY_PASSWORD=android
-keytool -importkeystore -noprompt -srckeystore "${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore" \
-    -srcstorepass android -srcalias androiddebugkey -destalias bv-launcher \
-    -destkeystore "$tmp/test.p12" -deststoretype PKCS12 -deststorepass android
+keytool -genkeypair -noprompt -alias bv-launcher -dname "CN=BV CI Test Only" \
+    -keyalg RSA -keysize 2048 -validity 1 -keystore "$tmp/test.p12" \
+    -storetype PKCS12 -storepass android -keypass android
 BV_PKCS12_BASE64=$(base64 -w0 "$tmp/test.p12")
 export BV_PKCS12_BASE64
 if bash scripts/sign-bv.sh "$1" "$tmp/result.apk" >"$tmp/log" 2>&1; then
-    echo 'Debug certificate accepted as permanent' >&2
+    echo 'Temporary certificate accepted as permanent' >&2
     exit 1
 fi
 grep -Fxq 'Unexpected signing certificate' "$tmp/log"
 test ! -e "$tmp/result.apk"
-echo 'Debug signature rejected before publication'
+echo 'Temporary signature rejected before publication'
 
 # Test a matching pin only in an isolated fixture. Production has no override.
 tools="$ANDROID_HOME/build-tools/35.0.0"
