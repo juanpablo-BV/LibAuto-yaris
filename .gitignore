@@ -30,3 +30,8 @@ keystore.properties
 
 # Local SSH host-key file used by Codex for this repo setup
 .codex_known_hosts
+
+# BV signing material and personal backups
+*.p12
+*.pfx
+*.bvbackup

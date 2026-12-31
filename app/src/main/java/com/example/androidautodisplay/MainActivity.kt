@@ -54,6 +54,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var launcherContainer: View
     private lateinit var bvLauncher: BvLauncherUi
+    private val backupActions = BackupActions(this, ::reloadBackupSettings) {
+        aasdkRunning || projectionStarting || projectionContainer.visibility == View.VISIBLE
+    }
     private lateinit var quickExportLogcatButton: Button
     private var bvFullscreen = false
     private var bvTechnical = false
@@ -518,6 +521,7 @@ class MainActivity : AppCompatActivity() {
             onTechnical = { openBvTechnicalSettings() },
             onExitTechnical = { closeBvTechnicalSettings() },
             onExport = { quickExportLogcatButton.performClick() },
+            backups = backupActions,
             onHome = { refreshProjectionState("home") },
             onGeometryChanged = {
                 renderBvLauncher()
@@ -909,6 +913,19 @@ class MainActivity : AppCompatActivity() {
             ""
         }
         hotspotText.text = hotspotLabel + manualHint
+    }
+
+    private fun reloadBackupSettings() {
+        // Do not let stale widget state overwrite the imported preferences.
+        projectionResolutionGroup.setOnCheckedChangeListener(null)
+        projectionFpsGroup.setOnCheckedChangeListener(null)
+        projectionNativeAspectCheckbox.setOnCheckedChangeListener(null)
+        projectionDashboardAspectCheckbox.setOnCheckedChangeListener(null)
+        autoConnectCheckbox.setOnCheckedChangeListener(null)
+        configureProjectionResolutionPicker()
+        configureAutoConnect()
+        bvLauncher.reloadBackup()
+        renderBvLauncher()
     }
 
     private fun configureProjectionResolutionPicker() {
